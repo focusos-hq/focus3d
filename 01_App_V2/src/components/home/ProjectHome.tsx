@@ -10,7 +10,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { LocalProjectStorageAdapter, StoredProjectMeta } from '../../storage/localProjectStore';
-import type { SceneState } from '../../types/scene';
+import type { SceneState, WorkspaceKind } from '../../types/scene';
 
 type HomeFilter = 'my' | 'shared' | 'archived';
 type SortBy = 'updated' | 'name';
@@ -18,7 +18,7 @@ type SortBy = 'updated' | 'name';
 interface ProjectHomeProps {
   storage: LocalProjectStorageAdapter;
   activeProjectId: string;
-  onOpenScene: (scene: SceneState) => void;
+  onOpenScene: (scene: SceneState, role: StoredProjectMeta['role']) => void;
 }
 
 export function ProjectHome({ storage, activeProjectId, onOpenScene }: ProjectHomeProps) {
@@ -69,18 +69,22 @@ export function ProjectHome({ storage, activeProjectId, onOpenScene }: ProjectHo
     });
   }, [projects, filter, sortBy, search]);
 
-  const handleCreate = async () => {
-    const name = window.prompt('ชื่อโปรเจกต์ใหม่:', 'New Booth Project');
+  const handleCreate = async (workspace: WorkspaceKind = 'booth') => {
+    const defaultName = workspace === 'packaging' ? 'New Packaging (mm)' : 'New Booth Project';
+    const name = window.prompt(
+      workspace === 'packaging' ? 'ชื่อโปรเจกต์ Packaging ใหม่:' : 'ชื่อโปรเจกต์ Booth ใหม่:',
+      defaultName,
+    );
     if (name === null) return;
-    const created = await storage.createProject(name);
+    const created = await storage.createProject(name, workspace);
     await refresh();
-    onOpenScene(created);
+    onOpenScene(created, 'owner');
   };
 
-  const handleOpen = async (projectId: string) => {
+  const handleOpen = async (projectId: string, role: StoredProjectMeta['role']) => {
     try {
       const loaded = await storage.loadProject(projectId);
-      onOpenScene(loaded);
+      onOpenScene(loaded, role);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'เปิดโปรเจกต์ไม่สำเร็จ');
     }
@@ -110,13 +114,23 @@ export function ProjectHome({ storage, activeProjectId, onOpenScene }: ProjectHo
           <div>
             <h1>Project Home</h1>
             <p className="home-subtitle">
-              โหมด Mock Adapter (พร้อมสลับเชื่อมต่อ Google Drive & Sheets ใน Phase 3)
+              โปรเจกต์ในเครื่อง
             </p>
           </div>
-          <button type="button" className="primary-btn" onClick={handleCreate}>
-            <Plus size={15} />
-            <span>สร้างโปรเจกต์ใหม่</span>
-          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="primary-btn" onClick={() => void handleCreate('booth')}>
+              <Plus size={15} />
+              <span>New Booth (m)</span>
+            </button>
+            <button
+              type="button"
+              className="header-btn"
+              onClick={() => void handleCreate('packaging')}
+            >
+              <Plus size={15} />
+              <span>New Packaging (mm)</span>
+            </button>
+          </div>
         </div>
 
         <div className="home-toolbar">
@@ -181,12 +195,23 @@ export function ProjectHome({ storage, activeProjectId, onOpenScene }: ProjectHo
           <div className="home-empty">กำลังโหลดรายการโปรเจกต์...</div>
         ) : visibleProjects.length === 0 ? (
           <div className="home-empty">
-            <p>ไม่พบโปรเจกต์ในหมวดนี้</p>
-            {filter === 'my' && (
-              <button type="button" className="primary-btn" onClick={handleCreate}>
-                <Plus size={15} />
-                <span>สร้างโปรเจกต์แรก</span>
-              </button>
+            {search.trim() ? (
+              <>
+                <p>ไม่พบโปรเจกต์ที่ตรงกับ &ldquo;{search}&rdquo;</p>
+                <button type="button" className="header-btn" onClick={() => setSearch('')}>
+                  ล้างคำค้นหา
+                </button>
+              </>
+            ) : (
+              <>
+                <p>ไม่พบโปรเจกต์ในหมวดนี้</p>
+                {filter === 'my' && (
+                  <button type="button" className="primary-btn" onClick={() => void handleCreate('booth')}>
+                    <Plus size={15} />
+                    <span>สร้างโปรเจกต์แรก</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         ) : (
@@ -196,7 +221,12 @@ export function ProjectHome({ storage, activeProjectId, onOpenScene }: ProjectHo
               return (
                 <div key={p.projectId} className={`project-card ${isActive ? 'is-active' : ''}`}>
                   <div className="project-card-top">
-                    <span className={`role-pill role-${p.role}`}>{p.role}</span>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <span className={`role-pill role-${p.role}`}>{p.role}</span>
+                      <span className="workspace-pill">
+                        {p.workspace === 'packaging' ? 'Packaging (mm)' : 'Booth (m)'}
+                      </span>
+                    </div>
                     <span className="rev-label">rev {p.revision}</span>
                   </div>
                   <h3 className="project-card-title">{p.projectName}</h3>
@@ -204,13 +234,17 @@ export function ProjectHome({ storage, activeProjectId, onOpenScene }: ProjectHo
                     <span>{p.ownerEmail}</span>
                     <span>{new Date(p.updatedAt).toLocaleDateString('th-TH')}</span>
                   </div>
-                  <div className="project-card-actions">
+                <div className="project-card-actions">
                     <button
                       type="button"
                       className="primary-btn"
-                      onClick={() => void handleOpen(p.projectId)}
+                      onClick={() => void handleOpen(p.projectId, p.role)}
                     >
-                      {isActive ? 'กำลังเปิดอยู่' : 'เปิดแก้ไข'}
+                      {isActive
+                        ? 'กำลังเปิดอยู่'
+                        : p.role === 'viewer'
+                          ? 'เปิดดู (View only)'
+                          : 'เปิดแก้ไข'}
                     </button>
                     <button
                       type="button"

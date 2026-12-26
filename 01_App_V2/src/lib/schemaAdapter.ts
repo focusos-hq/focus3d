@@ -34,6 +34,7 @@ interface LegacyScene {
   version?: number;
   projectId?: string;
   revision?: number;
+  workspace?: string;
   projectName?: string;
   unit?: string;
   axes?: string;
@@ -126,6 +127,7 @@ export function adaptLegacySceneToV2(input: LegacyScene): SceneState {
     version: 2,
     projectId: input.projectId ?? crypto.randomUUID(),
     revision: Number(input.revision ?? 1),
+    workspace: input.workspace === 'packaging' ? 'packaging' : 'booth',
     unit: 'meter',
     axes: 'y-up-right-handed',
     projectName: input.projectName ?? 'Imported Booth Project',

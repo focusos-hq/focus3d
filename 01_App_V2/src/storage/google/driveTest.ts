@@ -1,6 +1,35 @@
 import { GoogleAuthAdapter } from './googleAuth';
+import { GoogleDriveStorageAdapter, RevisionConflict } from './googleDriveAdapter';
+import { SAMPLE_BOOTH_FIXTURE } from '../../fixtures/sampleBooth';
 
 const auth = new GoogleAuthAdapter();
+const race = document.querySelector<HTMLButtonElement>('#race')!;
+race.onclick = () => run(async () => {
+  const storage = new GoogleDriveStorageAdapter(auth);
+  await storage.listProjects();
+  const projectId = crypto.randomUUID();
+  const project = {...SAMPLE_BOOTH_FIXTURE, projectId, projectName:'V2-025 test ' + projectId.slice(0,8)};
+  const first = await storage.saveProject(project,0);
+  const original = await storage.loadProject(projectId);
+  if (original.revision !== 1 || first.revision !== 1) throw Error('Initial revision failed');
+  status.textContent = 'กำลังบันทึกพร้อมกันจาก revision 1…';
+  const names = ['A','B'].map(suffix => project.projectName + ' ' + suffix);
+  const results = await Promise.allSettled(names.map(projectName => storage.saveProject({...original,projectName},1)));
+  const winner = results.findIndex(result => result.status === 'fulfilled');
+  const conflicts = results.filter(r => r.status === 'rejected' && r.reason instanceof RevisionConflict);
+  if (winner < 0 || conflicts.length !== 1) throw Error('Conflict test failed: ' + results.map(r => r.status === 'rejected' ? String(r.reason) : 'saved').join(', '));
+  const latest = await storage.loadProject(projectId);
+  if (latest.revision !== 2 || latest.projectName !== names[winner]) throw Error('Revision mismatch');
+  const item = (await storage.listProjects()).find(p => p.projectId === projectId);
+  if (!item) throw Error('Project missing');
+  await storage.update(item,'archive');
+  return 'ผ่าน · เปิด v1 · บันทึกสำเร็จ 1 รายการ ปฏิเสธ 1 รายการ · เปิด v2 ตรงกับผู้ชนะ · เก็บงานทดสอบเข้าคลังแล้ว';
+});
+const indexButton = document.querySelector<HTMLButtonElement>('#index')!;
+indexButton.onclick = () => run(async () => {
+  const projects = await new GoogleDriveStorageAdapter(auth).listProjects();
+  return 'เชื่อมต่อฐานข้อมูลส่วนตัวแล้ว · ' + projects.length + ' โปรเจกต์';
+});
 const login = document.querySelector<HTMLButtonElement>('#login')!;
 const upload = document.querySelector<HTMLButtonElement>('#upload')!;
 const email = document.querySelector<HTMLInputElement>('#email')!;
@@ -12,7 +41,7 @@ const status = document.querySelector('pre')!;
 const drive = 'https://www.googleapis.com';
 
 async function run(action: () => Promise<string>) {
-  email.disabled = login.disabled = upload.disabled = true;
+  email.disabled = login.disabled = upload.disabled = indexButton.disabled = race.disabled = true;
   status.textContent = 'กำลังตรวจสอบ…';
   try {
     status.textContent = await action();
@@ -21,7 +50,7 @@ async function run(action: () => Promise<string>) {
   } finally {
     login.disabled = false;
     email.disabled = verified;
-    upload.disabled = !verified || !auth.getAccessToken();
+    upload.disabled = indexButton.disabled = race.disabled = !verified || !auth.getAccessToken();
   }
 }
 

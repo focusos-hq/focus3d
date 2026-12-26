@@ -1,0 +1,17 @@
+{
+  "name": "Focus 3D Mockup Studio V2",
+  "short_name": "Focus 3D V2",
+  "start_url": "/focus3d/",
+  "scope": "/focus3d/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/focus3d/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

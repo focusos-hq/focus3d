@@ -3,8 +3,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { syncArtworkOverlays } from '../assets/artworkOverlay';
 import type { AssetStore } from '../assets/assetStore';
-import type { FloorSpec, SceneObject, Vec3 } from '../types/scene';
+import type { FloorSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene';
 
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
 
@@ -15,14 +16,17 @@ interface TransformPatch {
 }
 
 interface Viewport3DProps {
+  workspace?: WorkspaceKind;
   floor: FloorSpec;
   objects: SceneObject[];
   selectedId: string | null;
   gizmoMode: GizmoMode;
   snapEnabled: boolean;
+  focusRequest: { targetId: string | 'all'; seq: number } | null;
   assetStore: AssetStore;
   assetVersion: number;
   onSelect: (id: string | null, additive?: boolean) => void;
+  onFocusObject?: (id: string) => void;
   onTransformChange: (id: string, patch: TransformPatch) => void;
   onAssetError?: (message: string) => void;
 }
@@ -77,34 +81,120 @@ function findObjectId(obj: THREE.Object3D | null): string | null {
 }
 
 export function Viewport3D({
+  workspace = 'booth',
   floor,
   objects,
   selectedId,
   gizmoMode,
   snapEnabled,
+  focusRequest,
   assetStore,
   assetVersion,
   onSelect,
+  onFocusObject,
   onTransformChange,
   onAssetError,
 }: Viewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
   const transformRef = useRef<TransformControls | null>(null);
   const objectMapRef = useRef<Map<string, THREE.Object3D>>(new Map());
   const floorMeshRef = useRef<THREE.Mesh | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
   const selectionBoxRef = useRef<THREE.BoxHelper | null>(null);
   const isGizmoDraggingRef = useRef(false);
+  const pendingFocusIdRef = useRef<string | null>(null);
+  const cameraAnimRef = useRef<{
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    startTarget: THREE.Vector3;
+    endTarget: THREE.Vector3;
+    startTime: number;
+    duration: number;
+  } | null>(null);
   const gltfLoaderRef = useRef<GLTFLoader>(new GLTFLoader());
   const textureLoaderRef = useRef<THREE.TextureLoader>(new THREE.TextureLoader());
 
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const onFocusRef = useRef(onFocusObject);
+  onFocusRef.current = onFocusObject;
   const onTransformRef = useRef(onTransformChange);
   onTransformRef.current = onTransformChange;
   const onAssetErrorRef = useRef(onAssetError);
   onAssetErrorRef.current = onAssetError;
+
+  const frameBox = (box: THREE.Box3) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls || box.isEmpty()) return;
+
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 0.02);
+    const fovRad = THREE.MathUtils.degToRad(camera.fov);
+    const dist = Math.max(0.08, (maxDim / 2 / Math.tan(fovRad / 2)) * 1.65);
+
+    const dir = camera.position.clone().sub(controls.target);
+    if (dir.lengthSq() < 1e-6) {
+      dir.set(0.65, 0.5, 0.8);
+    }
+    dir.normalize();
+
+    const endPos = center.clone().addScaledVector(dir, dist);
+    camera.near = Math.max(0.001, Math.min(0.1, dist / 200));
+    camera.far = Math.max(200, dist * 50);
+    camera.updateProjectionMatrix();
+
+    cameraAnimRef.current = {
+      startPos: camera.position.clone(),
+      endPos,
+      startTarget: controls.target.clone(),
+      endTarget: center,
+      startTime: performance.now(),
+      duration: 260,
+    };
+  };
+
+  const frameTarget = (targetId: string | 'all') => {
+    if (targetId === 'all') {
+      const allBox = new THREE.Box3();
+      if (floorMeshRef.current) {
+        allBox.expandByObject(floorMeshRef.current);
+      }
+      for (const obj3d of objectMapRef.current.values()) {
+        if (obj3d.visible) {
+          allBox.expandByObject(obj3d);
+        }
+      }
+      if (!allBox.isEmpty()) {
+        pendingFocusIdRef.current = null;
+        frameBox(allBox);
+      }
+      return;
+    }
+
+    const obj3d = objectMapRef.current.get(targetId);
+    if (!obj3d || !obj3d.visible) {
+      pendingFocusIdRef.current = null;
+      return;
+    }
+
+    if (obj3d.userData.isLoadingModel) {
+      pendingFocusIdRef.current = targetId;
+      return;
+    }
+
+    const box = new THREE.Box3().setFromObject(obj3d);
+    if (box.isEmpty()) {
+      pendingFocusIdRef.current = targetId;
+      return;
+    }
+    pendingFocusIdRef.current = null;
+    frameBox(box);
+  };
 
   useEffect(() => {
     const container = containerRef.current;
@@ -116,8 +206,9 @@ export function Viewport3D({
 
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 600;
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 200);
+    const camera = new THREE.PerspectiveCamera(45, width / height, 0.01, 500);
     camera.position.set(5, 4.2, 6);
+    cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -130,6 +221,11 @@ export function Viewport3D({
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.target.set(0, 0.8, 0);
+    controlsRef.current = controls;
+    const cancelCamAnim = () => {
+      cameraAnimRef.current = null;
+    };
+    controls.addEventListener('start', cancelCamAnim);
 
     const transform = new TransformControls(camera, renderer.domElement);
     transform.setSize(0.85);
@@ -205,23 +301,53 @@ export function Viewport3D({
       }
     };
 
+    const handleDoubleClick = (e: MouseEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      const roots = Array.from(objectMapRef.current.values()).filter((o) => o.visible);
+      const hits = raycaster.intersectObjects(roots, true);
+      if (hits.length > 0) {
+        const hitId = findObjectId(hits[0].object);
+        if (hitId) {
+          onSelectRef.current(hitId, false);
+          onFocusRef.current?.(hitId);
+        }
+      }
+    };
+
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     renderer.domElement.addEventListener('pointerup', handlePointerUp);
+    renderer.domElement.addEventListener('dblclick', handleDoubleClick);
 
     const resizeObserver = new ResizeObserver(() => {
       if (!container) return;
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      if (w === 0 || h === 0) return;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      requestAnimationFrame(() => {
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        if (w === 0 || h === 0) return;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      });
     });
     resizeObserver.observe(container);
 
     let rafId = 0;
     const animate = () => {
       rafId = requestAnimationFrame(animate);
+      const anim = cameraAnimRef.current;
+      if (anim) {
+        const rawT = Math.min(1, (performance.now() - anim.startTime) / anim.duration);
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        camera.position.lerpVectors(anim.startPos, anim.endPos, eased);
+        controls.target.lerpVectors(anim.startTarget, anim.endTarget, eased);
+        if (rawT >= 1) {
+          cameraAnimRef.current = null;
+        }
+      }
       controls.update();
       if (selectionBoxRef.current) {
         selectionBoxRef.current.update();
@@ -233,12 +359,14 @@ export function Viewport3D({
     return () => {
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
+      controls.removeEventListener('start', cancelCamAnim);
       transform.removeEventListener('dragging-changed', handleDraggingChanged);
       transform.removeEventListener('objectChange', handleObjectChange);
       transform.detach();
       transform.dispose();
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+      renderer.domElement.removeEventListener('dblclick', handleDoubleClick);
       controls.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -249,6 +377,8 @@ export function Viewport3D({
       }
       objectMapRef.current.clear();
       transformRef.current = null;
+      cameraRef.current = null;
+      controlsRef.current = null;
       sceneRef.current = null;
     };
   }, []);
@@ -279,12 +409,18 @@ export function Viewport3D({
     scene.add(floorMesh);
     floorMeshRef.current = floorMesh;
 
-    const gridSize = Math.max(floor.width, floor.depth, 6);
-    const grid = new THREE.GridHelper(gridSize, Math.round(gridSize * 2), 0x94a3b8, 0xcbd5e1);
-    grid.position.y = 0.002;
+    const isPackaging = workspace === 'packaging';
+    const gridSize = isPackaging
+      ? Math.max(floor.width, floor.depth, 0.3)
+      : Math.max(floor.width, floor.depth, 6);
+    const divisions = isPackaging
+      ? Math.max(10, Math.round(gridSize / 0.01))
+      : Math.round(gridSize * 2);
+    const grid = new THREE.GridHelper(gridSize, divisions, 0x94a3b8, 0xcbd5e1);
+    grid.position.y = isPackaging ? 0.0005 : 0.002;
     scene.add(grid);
     gridRef.current = grid;
-  }, [floor.width, floor.depth, floor.color]);
+  }, [workspace, floor.width, floor.depth, floor.color]);
 
   useEffect(() => {
     const scene = sceneRef.current;
@@ -322,10 +458,12 @@ export function Viewport3D({
           group.userData.assetKey = assetKey;
 
           if (assetUrl) {
+            group.userData.isLoadingModel = true;
             gltfLoaderRef.current.load(
               assetUrl,
               (gltf) => {
                 if (objectMapRef.current.get(obj.id) !== group) return;
+                group.userData.isLoadingModel = false;
                 gltf.scene.traverse((child) => {
                   const m = child as THREE.Mesh;
                   if (m.isMesh) {
@@ -334,9 +472,16 @@ export function Viewport3D({
                   }
                 });
                 group.add(gltf.scene);
+                if (pendingFocusIdRef.current === obj.id) {
+                  frameTarget(obj.id);
+                }
               },
               undefined,
               () => {
+                group.userData.isLoadingModel = false;
+                if (pendingFocusIdRef.current === obj.id) {
+                  pendingFocusIdRef.current = null;
+                }
                 onAssetErrorRef.current?.(`โหลดโมเดล GLB "${obj.name}" ไม่สำเร็จ`);
               },
             );
@@ -400,8 +545,33 @@ export function Viewport3D({
         obj3d.scale.set(obj.scale.x, obj.scale.y, obj.scale.z);
       }
 
-      if (obj.kind !== 'model' && !assetUrl && obj3d instanceof THREE.Mesh) {
-        (obj3d.material as THREE.MeshStandardMaterial).color.set(obj.color);
+      if (obj.kind !== 'model' && obj3d instanceof THREE.Mesh) {
+        const mat = obj3d.material as THREE.MeshStandardMaterial;
+        if (!assetUrl) {
+          mat.color.set(obj.color);
+        }
+        const finish = obj.finish ?? 'matte';
+        if (finish === 'clear') {
+          mat.transparent = true;
+          mat.opacity = 0.34;
+          mat.roughness = 0.12;
+          mat.metalness = 0.05;
+          mat.depthWrite = false;
+        } else if (finish === 'glossy') {
+          mat.transparent = false;
+          mat.opacity = 1;
+          mat.roughness = 0.18;
+          mat.metalness = 0.12;
+          mat.depthWrite = true;
+        } else {
+          mat.transparent = false;
+          mat.opacity = 1;
+          mat.roughness = 0.68;
+          mat.metalness = 0.05;
+          mat.depthWrite = true;
+        }
+        mat.needsUpdate = true;
+        syncArtworkOverlays(obj3d, obj, assetStore, textureLoaderRef.current);
       }
     }
 
@@ -413,7 +583,8 @@ export function Viewport3D({
 
     const selectedObj = selectedId ? objects.find((o) => o.id === selectedId) : undefined;
     const target = selectedId ? objectMapRef.current.get(selectedId) : undefined;
-    transform.setTranslationSnap(snapEnabled ? 0.25 : null);
+    const snapStep = workspace === 'packaging' ? 0.005 : 0.25;
+    transform.setTranslationSnap(snapEnabled ? snapStep : null);
     transform.setRotationSnap(snapEnabled ? THREE.MathUtils.degToRad(15) : null);
 
     if (target && selectedObj && selectedObj.visible !== false) {
@@ -432,6 +603,11 @@ export function Viewport3D({
       transform.detach();
     }
   }, [objects, selectedId, gizmoMode, snapEnabled, assetStore, assetVersion]);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    frameTarget(focusRequest.targetId);
+  }, [focusRequest]);
 
   return <div ref={containerRef} className="viewport-canvas" />;
 }

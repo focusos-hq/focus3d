@@ -7,8 +7,8 @@ export interface GoogleWorkspaceConfig {
 
 export function getGoogleWorkspaceConfig(): GoogleWorkspaceConfig {
   const clientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? '';
-  const appsScriptUrl =
-    (import.meta.env.VITE_APPS_SCRIPT_URL as string | undefined)?.trim() ?? '';
+  const deployment = 'AKfycbwAeqmDSyzxbmEZklykUEg8WcXwRUu7MWwc-xdToJaFCCZcd7oUvlCXNbdYslZsdXsbsw';
+  const appsScriptUrl = 'https://script.googleapis.com/v1/scripts/' + deployment + ':run';
   return {
     clientId,
     appsScriptUrl,

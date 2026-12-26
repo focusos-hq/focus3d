@@ -1,9 +1,10 @@
 import { SAMPLE_BOOTH_FIXTURE } from '../fixtures/sampleBooth';
 import type { ProjectStorageAdapter, ProjectSummary } from '../types/contracts';
-import type { SceneState } from '../types/scene';
+import type { SceneState, WorkspaceKind } from '../types/scene';
 
 export interface StoredProjectMeta extends ProjectSummary {
   archived?: boolean;
+  workspace?: WorkspaceKind;
 }
 
 const META_KEY = 'focus3d_v2_projects_meta';
@@ -14,17 +15,69 @@ const SEED_PROJECTS: Array<{ meta: StoredProjectMeta; scene: SceneState }> = [
     meta: {
       projectId: SAMPLE_BOOTH_FIXTURE.projectId,
       projectName: SAMPLE_BOOTH_FIXTURE.projectName,
+      workspace: 'booth',
       ownerEmail: 'owner@example.com',
       role: 'owner',
       revision: 1,
       updatedAt: '2026-12-26T10:00:00.000Z',
     },
-    scene: SAMPLE_BOOTH_FIXTURE,
+    scene: { ...SAMPLE_BOOTH_FIXTURE, workspace: 'booth' },
+  },
+  {
+    meta: {
+      projectId: '00000000-0000-4000-8000-000000000004',
+      projectName: 'HC8010 Cookie Jar (80×100 mm)',
+      workspace: 'packaging',
+      ownerEmail: 'owner@example.com',
+      role: 'owner',
+      revision: 1,
+      updatedAt: '2026-12-26T09:30:00.000Z',
+    },
+    scene: {
+      version: 2,
+      projectId: '00000000-0000-4000-8000-000000000004',
+      revision: 1,
+      workspace: 'packaging',
+      unit: 'meter',
+      axes: 'y-up-right-handed',
+      projectName: 'HC8010 Cookie Jar (80×100 mm)',
+      floor: { width: 0.4, depth: 0.4, color: '#e2e8f0' },
+      objects: [
+        {
+          id: 'jar-body-1',
+          partId: 'PKG-HC8010-BODY',
+          name: 'Jar Body (Ø80×100mm)',
+          kind: 'cylinder',
+          position: { x: 0, y: 0.05, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 0.08, y: 0.1, z: 0.08 },
+          color: '#e0f2fe',
+          material: 'Clear PET',
+          finish: 'clear',
+          qty: 1,
+        },
+        {
+          id: 'jar-lid-1',
+          partId: 'PKG-HC8010-LID',
+          name: 'Screw Lid (Ø82mm)',
+          kind: 'cylinder',
+          position: { x: 0, y: 0.106, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 0.082, y: 0.015, z: 0.082 },
+          color: '#ffffff',
+          material: 'PP White',
+          finish: 'glossy',
+          qty: 1,
+        },
+      ],
+      assets: [],
+      updatedAt: '2026-12-26T09:30:00.000Z',
+    },
   },
   {
     meta: {
       projectId: '00000000-0000-4000-8000-000000000002',
-      projectName: 'RISE Index 2026 — Main Hall (Shared)',
+      projectName: 'Demo — Main Hall (Shared)',
       ownerEmail: 'team@example.com',
       role: 'editor',
       revision: 3,
@@ -33,7 +86,7 @@ const SEED_PROJECTS: Array<{ meta: StoredProjectMeta; scene: SceneState }> = [
     scene: {
       ...SAMPLE_BOOTH_FIXTURE,
       projectId: '00000000-0000-4000-8000-000000000002',
-      projectName: 'RISE Index 2026 — Main Hall (Shared)',
+      projectName: 'Demo — Main Hall (Shared)',
       revision: 3,
       floor: { width: 12, depth: 6, color: '#e2e8f0' },
       updatedAt: '2026-12-25T16:30:00.000Z',
@@ -70,7 +123,19 @@ function readMetaList(): StoredProjectMeta[] {
       localStorage.setItem(META_KEY, JSON.stringify(initial));
       return initial;
     }
-    return JSON.parse(raw) as StoredProjectMeta[];
+    const parsed = JSON.parse(raw) as StoredProjectMeta[];
+    let changed = false;
+    for (const seed of SEED_PROJECTS) {
+      if (!parsed.some((p) => p.projectId === seed.meta.projectId)) {
+        localStorage.setItem(SCENE_PREFIX + seed.meta.projectId, JSON.stringify(seed.scene));
+        parsed.push(seed.meta);
+        changed = true;
+      }
+    }
+    if (changed) {
+      localStorage.setItem(META_KEY, JSON.stringify(parsed));
+    }
+    return parsed;
   } catch {
     return SEED_PROJECTS.map((p) => p.meta);
   }
@@ -133,29 +198,60 @@ export class LocalProjectStorageAdapter implements ProjectStorageAdapter {
     return { revision: nextRevision };
   }
 
-  async createProject(name: string): Promise<SceneState> {
+  async createProject(name: string, workspace: WorkspaceKind = 'booth'): Promise<SceneState> {
     const projectId = crypto.randomUUID();
     const now = new Date().toISOString();
-    const scene: SceneState = {
-      ...structuredClone(SAMPLE_BOOTH_FIXTURE),
-      projectId,
-      projectName: name.trim() || 'Untitled Booth',
-      revision: 1,
-      updatedAt: now,
-    };
-    localStorage.setItem(SCENE_PREFIX + projectId, JSON.stringify(scene));
+    const isPackaging = workspace === 'packaging';
+    const baseScene: SceneState = isPackaging
+      ? {
+          version: 2,
+          projectId,
+          revision: 1,
+          workspace: 'packaging',
+          unit: 'meter',
+          axes: 'y-up-right-handed',
+          projectName: name.trim() || 'Untitled Packaging',
+          floor: { width: 0.4, depth: 0.4, color: '#e2e8f0' },
+          objects: [
+            {
+              id: `pkg-${Date.now()}`,
+              partId: 'PKG-001',
+              name: 'Box (80×100×80mm)',
+              kind: 'box',
+              position: { x: 0, y: 0.05, z: 0 },
+              rotation: { x: 0, y: 0, z: 0 },
+              scale: { x: 0.08, y: 0.1, z: 0.08 },
+              color: '#f8fafc',
+              material: 'Art Card 350gsm',
+              qty: 1,
+            },
+          ],
+          assets: [],
+          updatedAt: now,
+        }
+      : {
+          ...structuredClone(SAMPLE_BOOTH_FIXTURE),
+          projectId,
+          workspace: 'booth',
+          projectName: name.trim() || 'Untitled Booth',
+          revision: 1,
+          updatedAt: now,
+        };
+
+    localStorage.setItem(SCENE_PREFIX + projectId, JSON.stringify(baseScene));
 
     const list = readMetaList();
     list.unshift({
       projectId,
-      projectName: scene.projectName,
+      projectName: baseScene.projectName,
+      workspace,
       ownerEmail: 'owner@example.com',
       role: 'owner',
       revision: 1,
       updatedAt: now,
     });
     writeMetaList(list);
-    return scene;
+    return baseScene;
   }
 
   async renameProject(projectId: string, newName: string): Promise<void> {

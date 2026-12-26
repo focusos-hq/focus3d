@@ -8,12 +8,14 @@ import {
   Eye,
   EyeOff,
   FileBox,
+  Focus,
   FolderOpen,
   Group,
   Image as ImageIcon,
   Layers,
   Lock,
   Magnet,
+  Maximize,
   Maximize2,
   MousePointer,
   Move,
@@ -29,11 +31,16 @@ import {
   Unlock,
   Upload,
 } from 'lucide-react';
+import { ArtworkInspector } from './assets/ArtworkInspector';
 import { AssetStore, isImageAsset, isModelAsset } from './assets/assetStore';
 import { EditorBreadcrumbs } from './components/editor/EditorBreadcrumbs';
 import { ProjectHome } from './components/home/ProjectHome';
+import { GoogleAuthAdapter } from './storage/google/googleAuth';
+import { GoogleDriveStorageAdapter, RevisionConflict } from './storage/google/googleDriveAdapter';
+import type { ProjectSummary } from './types/contracts';
 import { Plan2DView } from './components/Plan2DView';
 import { Viewport3D, type GizmoMode } from './components/Viewport3D';
+import { ExportPanel } from './export/ExportPanel';
 import { SAMPLE_BOOTH_FIXTURE } from './fixtures/sampleBooth';
 import { parseSceneJson, serializeSceneJson } from './lib/schemaAdapter';
 import { PartsPanel } from './parts/PartsPanel';
@@ -44,13 +51,17 @@ import {
   ungroupSelectedObjects,
 } from './scene/objectOps';
 import {
+  createPackagingObjects,
+  type PackagingPresetKind,
+} from './scene/packagingPresets';
+import {
   clearActiveDraft,
   loadActiveDraft,
   saveLocalDraft,
   type LocalDraftRecord,
 } from './storage/local/draftDb';
 import { LocalProjectStorageAdapter } from './storage/localProjectStore';
-import type { PrimitiveKind, SceneObject, SceneState } from './types/scene';
+import type { MaterialFinish, PrimitiveKind, SceneObject, SceneState } from './types/scene';
 
 type WorkspaceMode = 'projects' | 'editor' | 'plan2d' | 'export';
 type BoothPreset = 'stage' | 'stair' | 'counter';
@@ -113,12 +124,24 @@ function createPresetObject(preset: BoothPreset, index: number): SceneObject {
 
 export function App() {
   const [mode, setMode] = useState<WorkspaceMode>('editor');
+  const [activeRole, setActiveRole] = useState<'owner' | 'editor' | 'viewer'>('owner');
+  const isReadOnly = activeRole === 'viewer';
   const [leftTab, setLeftTab] = useState<'objects' | 'parts'>('objects');
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
   const [snapEnabled, setSnapEnabled] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{
+    targetId: string | 'all';
+    seq: number;
+  } | null>(null);
+  const triggerFocus = useCallback((targetId: string | 'all') => {
+    setFocusRequest((prev) => ({ targetId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
   const [scene, setScene] = useState<SceneState>(SAMPLE_BOOTH_FIXTURE);
+  const isPackaging = scene.workspace === 'packaging';
+  const unitFactor = isPackaging ? 1000 : 1;
+  const unitLabel = isPackaging ? 'mm' : 'm';
   const [past, setPast] = useState<SceneState[]>([]);
   const [future, setFuture] = useState<SceneState[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>(
@@ -143,6 +166,57 @@ export function App() {
 
   const assetStoreRef = useRef<AssetStore>(new AssetStore());
   const storageRef = useRef<LocalProjectStorageAdapter>(new LocalProjectStorageAdapter());
+  const [auth] = useState(() => new GoogleAuthAdapter());
+  const [cloud] = useState(() => new GoogleDriveStorageAdapter(auth, assetStoreRef.current));
+  const [cloudProjects, setCloudProjects] = useState<ProjectSummary[] | null>(null);
+  const [cloudRevision, setCloudRevision] = useState<number | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const currentScene = useRef(scene);
+  currentScene.current = scene;
+
+  async function cloudAction(action: () => Promise<void>) {
+    if (cloudBusy) return;
+    setCloudBusy(true);
+    setBannerError(null);
+    try {
+      await action();
+    } catch (err) {
+      if (err instanceof RevisionConflict) window.alert(err.message);
+      setBannerError(err instanceof Error ? err.message : 'Google Drive error');
+    } finally {
+      setCloudBusy(false);
+    }
+  }
+
+  async function refreshCloud() {
+    if (!auth.getAccessToken()) {
+      setCloudProjects(null);
+      await auth.signInWithGoogle(import.meta.env.VITE_DRIVE_TEST_EMAIL);
+    }
+    setCloudProjects((await cloud.listProjects()).filter(p => !p.archived));
+  }
+
+  async function saveCloud(copy: boolean) {
+    const expected = copy ? 0 : cloudRevision;
+    if (expected === null || isReadOnly) return;
+    const projectId = copy ? crypto.randomUUID() : scene.projectId;
+    const name = copy ? window.prompt('ชื่อสำเนาบน Google Drive', scene.projectName)?.trim() : scene.projectName;
+    if (!name) return;
+    const {revision} = await cloud.saveProject({...scene, projectId, projectName:name},expected);
+    if (currentScene.current === scene) {
+      setScene({...scene, projectId, projectName:name, revision});
+      setCloudRevision(revision);
+      setPast([]);
+      setFuture([]);
+      setIsDirty(false);
+      setLocalDraftSavedAt(null);
+      setPendingRecovery(null);
+      await clearActiveDraft();
+    } else if (!copy && currentScene.current.projectId === projectId) {
+      setCloudRevision(revision);
+    }
+    await refreshCloud();
+  }
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const assetInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -191,21 +265,31 @@ export function App() {
       if (obj.assetRef && !assetStoreRef.current.hasAsset(obj.assetRef)) {
         missing.add(obj.assetRef);
       }
+      if (obj.artworks?.body?.assetRef && !assetStoreRef.current.hasAsset(obj.artworks.body.assetRef)) {
+        missing.add(obj.artworks.body.assetRef);
+      }
+      if (obj.artworks?.lid?.assetRef && !assetStoreRef.current.hasAsset(obj.artworks.lid.assetRef)) {
+        missing.add(obj.artworks.lid.assetRef);
+      }
     }
     return Array.from(missing);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene.objects, assetVersion]);
 
-  const commitScene = useCallback((updater: (prev: SceneState) => SceneState) => {
-    setScene((prev) => {
-      const next = updater(prev);
-      if (next === prev) return prev;
-      setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), prev]);
-      setFuture([]);
-      setIsDirty(true);
-      return next;
-    });
-  }, []);
+  const commitScene = useCallback(
+    (updater: (prev: SceneState) => SceneState) => {
+      if (isReadOnly) return;
+      setScene((prev) => {
+        const next = updater(prev);
+        if (next === prev) return prev;
+        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), prev]);
+        setFuture([]);
+        setIsDirty(true);
+        return next;
+      });
+    },
+    [isReadOnly],
+  );
 
   const undo = useCallback(() => {
     setPast((prevPast) => {
@@ -234,17 +318,12 @@ export function App() {
   }, []);
 
   const handleDuplicateSelected = useCallback(() => {
-    if (selectedIds.length === 0) return;
-    let createdIds: string[] = [];
-    commitScene((prev) => {
-      const { nextObjects, newIds } = duplicateSelectedObjects(prev.objects, selectedIds);
-      createdIds = newIds;
-      return { ...prev, objects: nextObjects };
-    });
-    if (createdIds.length > 0) {
-      setSelectedIds(createdIds);
-    }
-  }, [selectedIds, commitScene]);
+    if (isReadOnly || selectedIds.length === 0) return;
+    const { nextObjects, newIds } = duplicateSelectedObjects(scene.objects, selectedIds);
+    if (newIds.length === 0) return;
+    commitScene((prev) => ({ ...prev, objects: nextObjects }));
+    setSelectedIds(newIds);
+  }, [isReadOnly, selectedIds, scene.objects, commitScene]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -278,12 +357,13 @@ export function App() {
       if (key === 'w') setGizmoMode('translate');
       if (key === 'e') setGizmoMode('rotate');
       if (key === 'r') setGizmoMode('scale');
+      if (key === 'f') triggerFocus(selectedId ?? 'all');
       if (key === '[') setLeftOpen((o) => !o);
       if (key === ']') setRightOpen((o) => !o);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [undo, redo, handleDuplicateSelected]);
+  }, [undo, redo, handleDuplicateSelected, selectedId, triggerFocus]);
 
   const addObject = (kind: PrimitiveKind) => {
     const next = createObject(kind, scene.objects.length + 1);
@@ -301,6 +381,17 @@ export function App() {
       objects: [...prev.objects, next],
     }));
     setSelectedId(next.id);
+  };
+
+  const addPackagingPreset = (preset: PackagingPresetKind) => {
+    const items = createPackagingObjects(preset, scene.objects.length + 1);
+    commitScene((prev) => ({
+      ...prev,
+      objects: [...prev.objects, ...items],
+    }));
+    if (items[0]) {
+      setSelectedId(items[0].id);
+    }
   };
 
   const updateSelected = (updater: (obj: SceneObject) => SceneObject) => {
@@ -328,10 +419,13 @@ export function App() {
   const updateFloorSize = (axis: 'width' | 'depth', rawValue: string) => {
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed)) return;
-    const clamped = Math.min(100, Math.max(1, parsed));
+    const meters = parsed / unitFactor;
+    const clamped = isPackaging
+      ? Math.min(5, Math.max(0.05, meters))
+      : Math.min(100, Math.max(1, meters));
     commitScene((prev) => ({
       ...prev,
-      floor: { ...prev.floor, [axis]: clamped },
+      floor: { ...prev.floor, [axis]: Math.round(clamped * 10000) / 10000 },
     }));
   };
 
@@ -343,6 +437,7 @@ export function App() {
       const text = await file.text();
       const imported = parseSceneJson(text);
       setScene(imported);
+      setCloudRevision(null);
       setPast([]);
       setFuture([]);
       setSelectedId(imported.objects[0]?.id ?? null);
@@ -421,6 +516,7 @@ export function App() {
   };
 
   const handleSaveProject = async () => {
+    if (cloudRevision !== null) return cloudAction(() => saveCloud(false));
     try {
       const { revision } = await storageRef.current.saveProject(scene, scene.revision);
       setScene((prev) => ({ ...prev, revision }));
@@ -512,6 +608,7 @@ export function App() {
         <div className="header-center">
           <input
             className="project-title-input"
+            disabled={isReadOnly}
             value={scene.projectName}
             onChange={(e) => {
               const name = e.target.value;
@@ -520,7 +617,12 @@ export function App() {
             aria-label="Project Name"
           />
           <div className="header-meta">
-            {scene.floor.width}m × {scene.floor.depth}m · {scene.objects.length} objects
+            <span className="workspace-pill" style={{ marginRight: 6 }}>
+              {isPackaging ? 'Packaging (mm)' : 'Booth (m)'}
+            </span>
+            {Math.round(scene.floor.width * unitFactor * 100) / 100}
+            {unitLabel} × {Math.round(scene.floor.depth * unitFactor * 100) / 100}
+            {unitLabel} · {scene.objects.length} objects
           </div>
         </div>
 
@@ -528,8 +630,9 @@ export function App() {
           <button
             type="button"
             className="header-btn"
+            disabled={isReadOnly || cloudBusy}
             onClick={() => void handleSaveProject()}
-            title="Save Project (Local Mock Store)"
+            title={cloudRevision === null ? 'Save locally' : 'Save to Google Drive'}
           >
             <Save size={14} />
             <span>Save</span>
@@ -553,7 +656,7 @@ export function App() {
             <span>Export JSON</span>
           </button>
           <div className={`save-pill ${isDirty ? 'is-dirty' : ''}`}>
-            {isDirty
+            {cloudRevision !== null ? 'Drive · v' + cloudRevision + (isDirty ? ' · ยังไม่ได้บันทึก' : '') : isDirty
               ? localDraftSavedAt
                 ? `Local draft (${new Date(localDraftSavedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}) · Cloud unsaved`
                 : 'Unsaved local changes · Cloud offline'
@@ -561,6 +664,15 @@ export function App() {
           </div>
         </div>
       </header>
+
+      {isReadOnly && (
+        <div className="warning-banner" role="status">
+          <span>
+            <Lock size={13} style={{ verticalAlign: '-2px', marginRight: 6 }} />
+            โหมดอ่านอย่างเดียว (Viewer): คุณสามารถดูและส่งออกไฟล์ได้ แต่ไม่สามารถแก้ไขหรือบันทึกโปรเจกต์นี้
+          </span>
+        </div>
+      )}
 
       {pendingRecovery && (
         <div className="draft-banner" role="status">
@@ -575,6 +687,7 @@ export function App() {
               className="draft-restore-btn"
               onClick={() => {
                 setScene(pendingRecovery.scene);
+                setCloudRevision(null);
                 setPast([]);
                 setFuture([]);
                 setSelectedIds(
@@ -643,27 +756,29 @@ export function App() {
           >
             <aside className={`panel panel-left ${leftOpen ? '' : 'is-collapsed'}`}>
             <div className="panel-section">
-              <div className="panel-title">Floor Size (m)</div>
+              <div className="panel-title">Floor Size ({unitLabel})</div>
               <div className="floor-inputs">
                 <label className="axis-field">
-                  <span>WIDTH (M)</span>
+                  <span>WIDTH ({unitLabel.toUpperCase()})</span>
                   <input
                     type="number"
-                    min={1}
-                    max={100}
-                    step={0.5}
-                    value={scene.floor.width}
+                    disabled={isReadOnly}
+                    min={isPackaging ? 50 : 1}
+                    max={isPackaging ? 5000 : 100}
+                    step={isPackaging ? 10 : 0.5}
+                    value={Math.round(scene.floor.width * unitFactor * 100) / 100}
                     onChange={(e) => updateFloorSize('width', e.target.value)}
                   />
                 </label>
                 <label className="axis-field">
-                  <span>DEPTH (M)</span>
+                  <span>DEPTH ({unitLabel.toUpperCase()})</span>
                   <input
                     type="number"
-                    min={1}
-                    max={100}
-                    step={0.5}
-                    value={scene.floor.depth}
+                    disabled={isReadOnly}
+                    min={isPackaging ? 50 : 1}
+                    max={isPackaging ? 5000 : 100}
+                    step={isPackaging ? 10 : 0.5}
+                    value={Math.round(scene.floor.depth * unitFactor * 100) / 100}
                     onChange={(e) => updateFloorSize('depth', e.target.value)}
                   />
                 </label>
@@ -689,21 +804,73 @@ export function App() {
             </div>
 
             <div className="panel-section">
-              <div className="panel-title">Booth Presets</div>
-              <div className="tool-grid">
-                <button type="button" className="tool-btn" onClick={() => addPreset('stage')}>
-                  <Layers size={16} />
-                  <span>Stage</span>
-                </button>
-                <button type="button" className="tool-btn" onClick={() => addPreset('stair')}>
-                  <Ruler size={16} />
-                  <span>Stair</span>
-                </button>
-                <button type="button" className="tool-btn" onClick={() => addPreset('counter')}>
-                  <Box size={16} />
-                  <span>Counter</span>
-                </button>
+              <div className="panel-title">
+                {isPackaging ? 'Packaging Presets' : 'Booth Presets'}
               </div>
+              {isPackaging ? (
+                <div className="tool-grid">
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    disabled={isReadOnly}
+                    onClick={() => addPackagingPreset('box')}
+                  >
+                    <Box size={16} />
+                    <span>Box</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    disabled={isReadOnly}
+                    onClick={() => addPackagingPreset('bottle')}
+                  >
+                    <Cylinder size={16} />
+                    <span>Bottle</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    disabled={isReadOnly}
+                    onClick={() => addPackagingPreset('jar')}
+                  >
+                    <Cylinder size={16} />
+                    <span>Jar</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    disabled={isReadOnly}
+                    onClick={() => addPackagingPreset('lid')}
+                  >
+                    <Layers size={16} />
+                    <span>Lid</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    disabled={isReadOnly}
+                    onClick={() => addPackagingPreset('hc8010')}
+                  >
+                    <Cylinder size={16} />
+                    <span>HC8010</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="tool-grid">
+                  <button type="button" className="tool-btn" onClick={() => addPreset('stage')}>
+                    <Layers size={16} />
+                    <span>Stage</span>
+                  </button>
+                  <button type="button" className="tool-btn" onClick={() => addPreset('stair')}>
+                    <Ruler size={16} />
+                    <span>Stair</span>
+                  </button>
+                  <button type="button" className="tool-btn" onClick={() => addPreset('counter')}>
+                    <Box size={16} />
+                    <span>Counter</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="panel-section">
@@ -762,7 +929,8 @@ export function App() {
                             type="button"
                             className="object-item"
                             onClick={(e) => setSelectedId(obj.id, e.shiftKey || e.metaKey || e.ctrlKey)}
-                            title="Click to select, Shift/Cmd+Click for multi-select"
+                            onDoubleClick={() => triggerFocus(obj.id)}
+                            title="Click to select, Double-click to Focus, Shift/Cmd+Click for multi-select"
                           >
                             <span className="swatch" style={{ backgroundColor: obj.color }} />
                             <span className={`object-name ${isHidden ? 'is-hidden' : ''}`}>
@@ -808,10 +976,11 @@ export function App() {
                   selectedIds={selectedIds}
                   onSelect={(id) => setSelectedId(id, false)}
                   onAutoAssignPartIds={() => {
+                    if (isReadOnly) return;
                     commitScene((prev) => ({
                       ...prev,
                       objects: prev.objects.map((obj, idx) =>
-                        obj.partId?.trim()
+                        obj.locked || obj.partId?.trim()
                           ? obj
                           : { ...obj, partId: `PART-${String(idx + 1).padStart(3, '0')}` },
                       ),
@@ -919,18 +1088,41 @@ export function App() {
                   >
                     <Redo2 size={14} />
                   </button>
+                  <span className="toolbar-sep" />
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    onClick={() => triggerFocus(selectedId ?? 'all')}
+                    title="Focus Selected (F)"
+                  >
+                    <Focus size={14} />
+                    <span>Focus</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    onClick={() => triggerFocus('all')}
+                    title="Fit All / Reset View"
+                  >
+                    <Maximize size={14} />
+                    <span>Fit All</span>
+                  </button>
                 </div>
 
                 <Viewport3D
+                  workspace={scene.workspace}
                   floor={scene.floor}
                   objects={scene.objects}
                   selectedId={selectedId}
-                  gizmoMode={gizmoMode}
+                  gizmoMode={isReadOnly ? 'select' : gizmoMode}
                   snapEnabled={snapEnabled}
+                  focusRequest={focusRequest}
                   assetStore={assetStoreRef.current}
                   assetVersion={assetVersion}
                   onSelect={setSelectedId}
+                  onFocusObject={(id) => triggerFocus(id)}
                   onTransformChange={(id, patch) => {
+                    if (isReadOnly) return;
                     commitScene((prev) => ({
                       ...prev,
                       objects: prev.objects.map((obj) =>
@@ -948,6 +1140,7 @@ export function App() {
                 selectedId={selectedId}
                 onSelect={setSelectedId}
                 onMoveObject={(id, x, z) => {
+                  if (isReadOnly) return;
                   commitScene((prev) => ({
                     ...prev,
                     objects: prev.objects.map((obj) =>
@@ -968,24 +1161,32 @@ export function App() {
                     type="button"
                     className="icon-danger-btn"
                     onClick={deleteSelected}
-                    disabled={Boolean(selectedObject.locked)}
-                    title={selectedObject.locked ? 'Unlock to delete' : 'Delete selected object'}
+                    disabled={Boolean(selectedObject.locked) || isReadOnly}
+                    title={
+                      selectedObject.locked || isReadOnly
+                        ? 'Locked / Read-only'
+                        : 'Delete selected object'
+                    }
                   >
                     <Trash2 size={15} />
                   </button>
                 </div>
 
-                {selectedObject.locked && (
+                {(selectedObject.locked || isReadOnly) && (
                   <div className="locked-notice">
                     <Lock size={13} />
-                    <span>วัตถุนี้ถูกล็อกอยู่ (ปลดล็อกที่แถบซ้ายเพื่อแก้ไข)</span>
+                    <span>
+                      {isReadOnly
+                        ? 'โหมด Viewer (อ่านอย่างเดียว)'
+                        : 'วัตถุนี้ถูกล็อกอยู่ (ปลดล็อกที่แถบซ้ายเพื่อแก้ไข)'}
+                    </span>
                   </div>
                 )}
 
                 <label className="field">
                   <span>Name</span>
                   <input
-                    disabled={Boolean(selectedObject.locked)}
+                    disabled={Boolean(selectedObject.locked) || isReadOnly}
                     value={selectedObject.name}
                     onChange={(e) =>
                       updateSelected((obj) => ({ ...obj, name: e.target.value }))
@@ -994,16 +1195,90 @@ export function App() {
                 </label>
 
                 {selectedObject.kind !== 'model' && (
-                  <label className="field">
-                    <span>Color</span>
-                    <input
-                      type="color"
-                      value={selectedObject.color}
-                      onChange={(e) =>
-                        updateSelected((obj) => ({ ...obj, color: e.target.value }))
-                      }
+                  <>
+                    <label className="field">
+                      <span>Color</span>
+                      <input
+                        type="color"
+                        disabled={Boolean(selectedObject.locked) || isReadOnly}
+                        value={selectedObject.color}
+                        onChange={(e) =>
+                          updateSelected((obj) => ({ ...obj, color: e.target.value }))
+                        }
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Surface Finish</span>
+                      <select
+                        className="sort-select"
+                        disabled={Boolean(selectedObject.locked) || isReadOnly}
+                        value={selectedObject.finish ?? 'matte'}
+                        onChange={(e) =>
+                          updateSelected((obj) => ({
+                            ...obj,
+                            finish: e.target.value as MaterialFinish,
+                          }))
+                        }
+                      >
+                        <option value="matte">Matte (ทึบด้าน)</option>
+                        <option value="glossy">Glossy (ทึบเงา)</option>
+                        <option value="clear">Clear (ใส PET / แก้ว)</option>
+                      </select>
+                    </label>
+
+                    <ArtworkInspector
+                      artworks={selectedObject.artworks}
+                      assetStore={assetStoreRef.current}
+                      disabled={Boolean(selectedObject.locked) || isReadOnly}
+                      onAssignSlot={async (slot, file, aspectRatio) => {
+                        const { assetRef } = await assetStoreRef.current.importFile(
+                          file,
+                          scene.assets,
+                        );
+                        setAssetVersion((v) => v + 1);
+                        commitScene((prev) => ({
+                          ...prev,
+                          assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
+                            ? prev.assets
+                            : [...prev.assets, assetRef],
+                          objects: prev.objects.map((obj) => {
+                            if (obj.id !== selectedObject.id) return obj;
+                            const prevSlot = obj.artworks?.[slot];
+                            return {
+                              ...obj,
+                              artworks: {
+                                ...obj.artworks,
+                                [slot]: {
+                                  ...prevSlot,
+                                  assetRef: assetRef.assetId,
+                                  aspectRatio,
+                                },
+                              },
+                            };
+                          }),
+                        }));
+                      }}
+                      onUpdateSlot={(slot, patch) => {
+                        updateSelected((obj) => ({
+                          ...obj,
+                          artworks: {
+                            ...obj.artworks,
+                            [slot]: obj.artworks?.[slot]
+                              ? { ...obj.artworks[slot]!, ...patch }
+                              : undefined,
+                          },
+                        }));
+                      }}
+                      onRemoveSlot={(slot) => {
+                        updateSelected((obj) => {
+                          if (!obj.artworks) return obj;
+                          const nextArtworks = { ...obj.artworks };
+                          delete nextArtworks[slot];
+                          return { ...obj, artworks: nextArtworks };
+                        });
+                      }}
                     />
-                  </label>
+                  </>
                 )}
 
                 {selectedObject.assetRef && (
@@ -1013,32 +1288,42 @@ export function App() {
                   </div>
                 )}
 
-                {(['position', 'scale', 'rotation'] as const).map((group) => (
-                  <div key={group} className="vec-group">
-                    <div className="vec-label">{group}</div>
-                    <div className="vec-inputs">
-                      {(['x', 'y', 'z'] as const).map((axis) => (
-                        <label key={axis} className="axis-field">
-                          <span>{axis.toUpperCase()}</span>
-                          <input
-                            type="number"
-                            disabled={Boolean(selectedObject.locked)}
-                            step={group === 'rotation' ? 5 : 0.1}
-                            value={selectedObject[group][axis]}
-                            onChange={(e) => {
-                              const val = Number(e.target.value);
-                              if (Number.isNaN(val)) return;
-                              updateSelected((obj) => ({
-                                ...obj,
-                                [group]: { ...obj[group], [axis]: val },
-                              }));
-                            }}
-                          />
-                        </label>
-                      ))}
+                {(['position', 'scale', 'rotation'] as const).map((group) => {
+                  const factor = group === 'rotation' ? 1 : unitFactor;
+                  const unitSuffix = group === 'rotation' ? '°' : unitLabel;
+                  return (
+                    <div key={group} className="vec-group">
+                      <div className="vec-label">
+                        {group} ({unitSuffix})
+                      </div>
+                      <div className="vec-inputs">
+                        {(['x', 'y', 'z'] as const).map((axis) => (
+                          <label key={axis} className="axis-field">
+                            <span>{axis.toUpperCase()}</span>
+                            <input
+                              type="number"
+                              disabled={Boolean(selectedObject.locked) || isReadOnly}
+                              step={group === 'rotation' ? 5 : isPackaging ? 1 : 0.1}
+                              value={Math.round(selectedObject[group][axis] * factor * 100) / 100}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (Number.isNaN(val)) return;
+                                const stored = val / factor;
+                                updateSelected((obj) => ({
+                                  ...obj,
+                                  [group]: {
+                                    ...obj[group],
+                                    [axis]: Math.round(stored * 100000) / 100000,
+                                  },
+                                }));
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
 
                 <div className="spec-divider" />
                 <div className="panel-title">Production Spec</div>
@@ -1047,7 +1332,7 @@ export function App() {
                   <label className="field" style={{ marginBottom: 0 }}>
                     <span>Part ID</span>
                     <input
-                      disabled={Boolean(selectedObject.locked)}
+                      disabled={Boolean(selectedObject.locked) || isReadOnly}
                       placeholder="PART-001"
                       value={selectedObject.partId ?? ''}
                       onChange={(e) =>
@@ -1060,7 +1345,7 @@ export function App() {
                     <input
                       type="number"
                       min={1}
-                      disabled={Boolean(selectedObject.locked)}
+                      disabled={Boolean(selectedObject.locked) || isReadOnly}
                       value={selectedObject.qty ?? 1}
                       onChange={(e) => {
                         const qty = Math.max(1, Math.round(Number(e.target.value) || 1));
@@ -1073,7 +1358,7 @@ export function App() {
                 <label className="field">
                   <span>Material</span>
                   <input
-                    disabled={Boolean(selectedObject.locked)}
+                    disabled={Boolean(selectedObject.locked) || isReadOnly}
                     placeholder="เช่น ไม้อัดปิดลามิเนต, อะคริลิก"
                     value={selectedObject.material ?? ''}
                     onChange={(e) =>
@@ -1085,7 +1370,7 @@ export function App() {
                 <label className="field">
                   <span>Production Notes</span>
                   <input
-                    disabled={Boolean(selectedObject.locked)}
+                    disabled={Boolean(selectedObject.locked) || isReadOnly}
                     placeholder="หมายเหตุสำหรับฝ่ายผลิต"
                     value={selectedObject.productionNotes ?? ''}
                     onChange={(e) =>
@@ -1104,30 +1389,54 @@ export function App() {
         </div>
         </>
       ) : mode === 'projects' ? (
+        <div style={{overflow:'auto'}}>
+        <section style={{padding:'16px 24px',background:'white',display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}>
+          <strong>Google Drive</strong>
+          <button className="header-btn" disabled={cloudBusy} onClick={() => void cloudAction(refreshCloud)}>
+            {cloudBusy ? 'กำลังเชื่อมต่อ…' : cloudProjects ? 'รีเฟรช' : 'เชื่อมต่อ Google'}
+          </button>
+          {cloudProjects && <button className="primary-btn" disabled={cloudBusy || isReadOnly}
+            onClick={() => void cloudAction(() => saveCloud(true))}>บันทึกงานปัจจุบันเป็นสำเนาบน Drive</button>}
+          {cloudProjects?.length === 0 && <span>ยังไม่มีโปรเจกต์บน Drive</span>}
+          {cloudProjects?.map(project => <button key={project.projectId} className="header-btn" disabled={cloudBusy}
+            onClick={() => void cloudAction(async () => {
+              if (isDirty && !window.confirm('เปิดงานจาก Drive และละทิ้งการแก้ไขที่ยังไม่ได้บันทึก?')) return;
+              const loaded = await cloud.loadProject(project.projectId);
+              if (currentScene.current !== scene) throw new Error('งานปัจจุบันเปลี่ยนระหว่างโหลด กรุณาเปิดใหม่');
+              setScene(loaded);
+              setCloudRevision(loaded.revision);
+              setActiveRole(project.role);
+              setPast([]);
+              setFuture([]);
+              setSelectedId(loaded.objects[0]?.id ?? null);
+              setIsDirty(false);
+              setLocalDraftSavedAt(null);
+              setPendingRecovery(null);
+              setMode('editor');
+              setTimeout(() => triggerFocus('all'),60);
+            })}>{project.projectName} · v{project.revision}</button>)}
+        </section>
         <ProjectHome
           storage={storageRef.current}
           activeProjectId={scene.projectId}
-          onOpenScene={(loaded) => {
+          onOpenScene={(loaded, role) => {
+            setCloudRevision(null);
             setScene(loaded);
+            setActiveRole(role);
             setPast([]);
             setFuture([]);
             setSelectedId(loaded.objects[0]?.id ?? null);
             setIsDirty(false);
+            setLocalDraftSavedAt(null);
+            setPendingRecovery(null);
             setBannerError(null);
             setMode('editor');
+            setTimeout(() => triggerFocus('all'), 60);
           }}
         />
-      ) : (
-        <div className="placeholder-view">
-          <div className="placeholder-card">
-            <h2>Export Image & Spec</h2>
-            <p>ส่งออกภาพความละเอียดสูง (PNG/PDF) และรายการผลิตสำหรับทีม (Phase 4)</p>
-            <button type="button" className="primary-btn" onClick={() => setMode('editor')}>
-              <Box size={15} />
-              <span>กลับไปที่ 3D Editor</span>
-            </button>
-          </div>
         </div>
+      ) : (
+        <ExportPanel scene={scene} assetStore={assetStoreRef.current} />
       )}
     </div>
   );
