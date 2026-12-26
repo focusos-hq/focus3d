@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<title>Focus 3D · Drive test</title>
+<script src="https://accounts.google.com/gsi/client" defer></script>
+<h1>ทดสอบ Google Drive · V2-013</h1>
+<p>การทดสอบจะสร้างไฟล์ส่วนตัว 80 MiB บน Drive ของบัญชีที่เข้าสู่ระบบ แล้วดาวน์โหลดกลับมาตรวจสอบ</p>
+<label>อีเมลผู้ทดสอบ <input id="email" type="email" required></label>
+<button id="login">เข้าสู่ระบบ Google</button>
+<button id="upload" disabled>อัปโหลดและตรวจไฟล์</button>
+<p><label>รหัสไฟล์ทดสอบ <input id="file" readonly size="48"></label></p>
+<pre role="status"></pre>
+<script type="module" src="./src/storage/google/driveTest.ts"></script>
+</html>
