@@ -79,3 +79,46 @@ export function ungroupSelectedObjects(
     ),
   };
 }
+
+export function resetSelectedTransforms(
+  objects: SceneObject[],
+  selectedIds: string[],
+): SceneObject[] {
+  const idSet = new Set(selectedIds);
+  return objects.map((obj) => {
+    if (!idSet.has(obj.id) || obj.locked) return obj;
+    return {
+      ...obj,
+      position: { x: 0, y: obj.kind === 'model' ? 0 : Math.round((obj.scale.y / 2) * 100) / 100, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+    };
+  });
+}
+
+export function centerSelectedOnFloor(
+  objects: SceneObject[],
+  selectedIds: string[],
+): SceneObject[] {
+  const idSet = new Set(selectedIds);
+  return objects.map((obj) =>
+    idSet.has(obj.id) && !obj.locked
+      ? { ...obj, position: { ...obj.position, x: 0, z: 0 } }
+      : obj,
+  );
+}
+
+export function alignSelectedObjects(
+  objects: SceneObject[],
+  selectedIds: string[],
+  axis: 'x' | 'z',
+): SceneObject[] {
+  if (selectedIds.length < 2) return objects;
+  const anchor = objects.find((o) => o.id === selectedIds[0]);
+  if (!anchor) return objects;
+  const idSet = new Set(selectedIds);
+  return objects.map((obj) =>
+    idSet.has(obj.id) && !obj.locked
+      ? { ...obj, position: { ...obj.position, [axis]: anchor.position[axis] } }
+      : obj,
+  );
+}

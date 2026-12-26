@@ -21,7 +21,7 @@ interface LegacyObject {
   assetRef?: string;
 }
 
-interface LegacyAsset {
+interface LegacyAsset extends Partial<AssetRef> {
   id?: string;
   assetId?: string;
   name?: string;
@@ -32,6 +32,7 @@ interface LegacyAsset {
 
 interface LegacyScene {
   version?: number;
+  groups?: SceneState['groups'];
   projectId?: string;
   revision?: number;
   workspace?: string;
@@ -86,6 +87,7 @@ function toRotationDeg(item: LegacyObject): Vec3 {
 }
 
 function normalizeKind(raw?: string): PrimitiveKind {
+  if (raw === 'model') return 'model';
   if (raw === 'cylinder' || raw === 'pillar') return 'cylinder';
   if (raw === 'plane' || raw === 'panel' || raw === 'backdrop') return 'plane';
   return 'box';
@@ -94,13 +96,18 @@ function normalizeKind(raw?: string): PrimitiveKind {
 function adaptAssets(rawAssets?: LegacyAsset[]): AssetRef[] {
   if (!Array.isArray(rawAssets)) return [];
   return rawAssets.map((a, idx) => ({
+    sizeBytes:a.sizeBytes, hashSha256:a.hashSha256, driveFileId:a.driveFileId,
     assetId: String(a.assetId ?? a.id ?? `asset-${idx + 1}`),
     name: String(a.name ?? `Asset ${idx + 1}`),
     mimeType:
       a.mimeType ??
       (a.kind === 'glb' ? 'model/gltf-binary' : 'application/octet-stream'),
-    sizeBytes: typeof a.data === 'string' ? a.data.length : undefined,
+    ...(typeof a.data === 'string' ? {sizeBytes:a.data.length} : {}),
   }));
+}
+
+function productionFields({groupId, visible, locked, material, finish, artworks, qty, productionNotes}: SceneObject) {
+  return {groupId, visible, locked, material, finish, artworks, qty, productionNotes};
 }
 
 export function adaptLegacySceneToV2(input: LegacyScene): SceneState {
@@ -110,6 +117,7 @@ export function adaptLegacySceneToV2(input: LegacyScene): SceneState {
 
   const objects: SceneObject[] = input.objects.map((item, idx) => ({
     id: String(item.id ?? `obj-${idx + 1}`),
+    ...(input.version === 2 ? productionFields(item as SceneObject) : {}),
     partId: item.partId,
     name: item.name ?? `Object ${idx + 1}`,
     kind: normalizeKind(item.kind ?? item.type),
@@ -136,6 +144,7 @@ export function adaptLegacySceneToV2(input: LegacyScene): SceneState {
       depth: Number.isFinite(rawD) && rawD > 0 ? rawD : 4,
       color: typeof input.floor?.color === 'string' ? input.floor.color : '#e2e8f0',
     },
+    groups: input.version === 2 && Array.isArray(input.groups) ? input.groups : undefined,
     objects,
     assets: adaptAssets(input.assets),
     updatedAt: input.updatedAt ?? new Date().toISOString(),

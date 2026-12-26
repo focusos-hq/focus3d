@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Box,
+  Camera,
   Copy,
+  Crosshair,
   Cylinder,
   Download,
   Eye,
@@ -10,7 +14,9 @@ import {
   FileBox,
   Focus,
   FolderOpen,
+  Grid,
   Group,
+  HelpCircle,
   Image as ImageIcon,
   Layers,
   Lock,
@@ -21,6 +27,7 @@ import {
   Move,
   Plus,
   Redo2,
+  RotateCcw,
   RotateCw,
   Ruler,
   Save,
@@ -30,23 +37,35 @@ import {
   Ungroup,
   Unlock,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { ArtworkInspector } from './assets/ArtworkInspector';
 import { AssetStore, isImageAsset, isModelAsset } from './assets/assetStore';
 import { EditorBreadcrumbs } from './components/editor/EditorBreadcrumbs';
+import { ShortcutModal } from './components/editor/ShortcutModal';
+import { UnsavedModal } from './components/editor/UnsavedModal';
 import { ProjectHome } from './components/home/ProjectHome';
 import { GoogleAuthAdapter } from './storage/google/googleAuth';
 import { GoogleDriveStorageAdapter, RevisionConflict } from './storage/google/googleDriveAdapter';
 import type { ProjectSummary } from './types/contracts';
 import { Plan2DView } from './components/Plan2DView';
-import { Viewport3D, type GizmoMode } from './components/Viewport3D';
+import {
+  Viewport3D,
+  type CameraPreset,
+  type GizmoMode,
+  type Viewport3DHandle,
+} from './components/Viewport3D';
 import { ExportPanel } from './export/ExportPanel';
 import { SAMPLE_BOOTH_FIXTURE } from './fixtures/sampleBooth';
 import { parseSceneJson, serializeSceneJson } from './lib/schemaAdapter';
 import { PartsPanel } from './parts/PartsPanel';
 import {
+  alignSelectedObjects,
+  centerSelectedOnFloor,
   duplicateSelectedObjects,
   groupSelectedObjects,
+  resetSelectedTransforms,
   toggleObjectFlag,
   ungroupSelectedObjects,
 } from './scene/objectOps';
@@ -65,6 +84,11 @@ import type { MaterialFinish, PrimitiveKind, SceneObject, SceneState } from './t
 
 type WorkspaceMode = 'projects' | 'editor' | 'plan2d' | 'export';
 type BoothPreset = 'stage' | 'stair' | 'counter';
+
+interface HistoryEntry {
+  scene: SceneState;
+  label: string;
+}
 
 const MAX_HISTORY = 50;
 
@@ -142,8 +166,21 @@ export function App() {
   const isPackaging = scene.workspace === 'packaging';
   const unitFactor = isPackaging ? 1000 : 1;
   const unitLabel = isPackaging ? 'mm' : 'm';
-  const [past, setPast] = useState<SceneState[]>([]);
-  const [future, setFuture] = useState<SceneState[]>([]);
+  const [past, setPast] = useState<HistoryEntry[]>([]);
+  const [future, setFuture] = useState<HistoryEntry[]>([]);
+  const [navHistory, setNavHistory] = useState<WorkspaceMode[]>(['editor']);
+  const [navIndex, setNavIndex] = useState(0);
+  const [unsavedModalOpen, setUnsavedModalOpen] = useState(false);
+  const [shortcutOpen, setShortcutOpen] = useState(false);
+  const [gridVisible, setGridVisible] = useState(true);
+  const [cleanPreview, setCleanPreview] = useState(false);
+  const [camCanBack, setCamCanBack] = useState(false);
+  const [camCanForward, setCamCanForward] = useState(false);
+  const [isOrtho, setIsOrtho] = useState(false);
+  const [isIsolated, setIsIsolated] = useState(false);
+  const isolatedSnapshotRef = useRef<Record<string, boolean> | null>(null);
+  const viewportRef = useRef<Viewport3DHandle | null>(null);
+  const preDragSceneRef = useRef<SceneState | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>(
     SAMPLE_BOOTH_FIXTURE.objects[0]?.id ? [SAMPLE_BOOTH_FIXTURE.objects[0].id] : [],
   );
@@ -276,13 +313,45 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene.objects, assetVersion]);
 
+  const navigateMode = useCallback(
+    (nextMode: WorkspaceMode) => {
+      if (nextMode === mode) return;
+      if (nextMode === 'projects' && isDirty) {
+        setUnsavedModalOpen(true);
+        return;
+      }
+      setMode(nextMode);
+      setNavHistory((prev) => [...prev.slice(0, navIndex + 1), nextMode]);
+      setNavIndex((idx) => idx + 1);
+    },
+    [mode, isDirty, navIndex],
+  );
+
+  const navBack = useCallback(() => {
+    if (navIndex <= 0) return;
+    const target = navHistory[navIndex - 1];
+    if (target === 'projects' && isDirty) {
+      setUnsavedModalOpen(true);
+      return;
+    }
+    setNavIndex(navIndex - 1);
+    setMode(target);
+  }, [navIndex, navHistory, isDirty]);
+
+  const navForward = useCallback(() => {
+    if (navIndex >= navHistory.length - 1) return;
+    const target = navHistory[navIndex + 1];
+    setNavIndex(navIndex + 1);
+    setMode(target);
+  }, [navIndex, navHistory]);
+
   const commitScene = useCallback(
-    (updater: (prev: SceneState) => SceneState) => {
+    (updater: (prev: SceneState) => SceneState, label = 'Edit scene') => {
       if (isReadOnly) return;
       setScene((prev) => {
         const next = updater(prev);
         if (next === prev) return prev;
-        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), prev]);
+        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), { scene: prev, label }]);
         setFuture([]);
         setIsDirty(true);
         return next;
@@ -294,10 +363,10 @@ export function App() {
   const undo = useCallback(() => {
     setPast((prevPast) => {
       if (prevPast.length === 0) return prevPast;
-      const previous = prevPast[prevPast.length - 1];
+      const entry = prevPast[prevPast.length - 1];
       setScene((curr) => {
-        setFuture((f) => [curr, ...f.slice(0, MAX_HISTORY - 1)]);
-        return previous;
+        setFuture((f) => [{ scene: curr, label: entry.label }, ...f.slice(0, MAX_HISTORY - 1)]);
+        return entry.scene;
       });
       setIsDirty(true);
       return prevPast.slice(0, -1);
@@ -307,15 +376,42 @@ export function App() {
   const redo = useCallback(() => {
     setFuture((prevFuture) => {
       if (prevFuture.length === 0) return prevFuture;
-      const next = prevFuture[0];
+      const entry = prevFuture[0];
       setScene((curr) => {
-        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), curr]);
-        return next;
+        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), { scene: curr, label: entry.label }]);
+        return entry.scene;
       });
       setIsDirty(true);
       return prevFuture.slice(1);
     });
   }, []);
+
+  const toggleIsolate = useCallback(() => {
+    if (isIsolated && isolatedSnapshotRef.current) {
+      const snap = isolatedSnapshotRef.current;
+      isolatedSnapshotRef.current = null;
+      setIsIsolated(false);
+      setScene((prev) => ({
+        ...prev,
+        objects: prev.objects.map((o) =>
+          snap[o.id] !== undefined ? { ...o, visible: snap[o.id] } : o,
+        ),
+      }));
+      return;
+    }
+    if (selectedIds.length === 0) return;
+    const idSet = new Set(selectedIds);
+    const snap: Record<string, boolean> = {};
+    for (const o of scene.objects) {
+      snap[o.id] = o.visible !== false;
+    }
+    isolatedSnapshotRef.current = snap;
+    setIsIsolated(true);
+    setScene((prev) => ({
+      ...prev,
+      objects: prev.objects.map((o) => ({ ...o, visible: idSet.has(o.id) })),
+    }));
+  }, [isIsolated, selectedIds, scene.objects]);
 
   const handleDuplicateSelected = useCallback(() => {
     if (isReadOnly || selectedIds.length === 0) return;
@@ -353,7 +449,20 @@ export function App() {
         return;
       }
 
-      if (key === 'v' || key === 'escape') setGizmoMode('select');
+      if (key === 'escape') {
+        if (shortcutOpen) setShortcutOpen(false);
+        else if (unsavedModalOpen) setUnsavedModalOpen(false);
+        else if (cleanPreview) setCleanPreview(false);
+        else if (isIsolated) toggleIsolate();
+        else setGizmoMode('select');
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutOpen((o) => !o);
+        return;
+      }
+      if (key === 'v') setGizmoMode('select');
       if (key === 'w') setGizmoMode('translate');
       if (key === 'e') setGizmoMode('rotate');
       if (key === 'r') setGizmoMode('scale');
@@ -363,7 +472,18 @@ export function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [undo, redo, handleDuplicateSelected, selectedId, triggerFocus]);
+  }, [
+    undo,
+    redo,
+    handleDuplicateSelected,
+    selectedId,
+    triggerFocus,
+    shortcutOpen,
+    unsavedModalOpen,
+    cleanPreview,
+    isIsolated,
+    toggleIsolate,
+  ]);
 
   const addObject = (kind: PrimitiveKind) => {
     const next = createObject(kind, scene.objects.length + 1);
@@ -562,6 +682,7 @@ export function App() {
         onChange={handleImportAsset}
       />
 
+      {!cleanPreview && (
       <header className="studio-header">
         <div className="header-left">
           <div className="brand">
@@ -573,7 +694,7 @@ export function App() {
             <button
               type="button"
               className={`mode-tab ${mode === 'projects' ? 'is-active' : ''}`}
-              onClick={() => setMode('projects')}
+              onClick={() => navigateMode('projects')}
             >
               <FolderOpen size={14} />
               <span>Projects</span>
@@ -581,7 +702,7 @@ export function App() {
             <button
               type="button"
               className={`mode-tab ${mode === 'editor' ? 'is-active' : ''}`}
-              onClick={() => setMode('editor')}
+              onClick={() => navigateMode('editor')}
             >
               <Box size={14} />
               <span>3D Editor</span>
@@ -589,7 +710,7 @@ export function App() {
             <button
               type="button"
               className={`mode-tab ${mode === 'plan2d' ? 'is-active' : ''}`}
-              onClick={() => setMode('plan2d')}
+              onClick={() => navigateMode('plan2d')}
             >
               <Ruler size={14} />
               <span>2D Plan</span>
@@ -597,7 +718,7 @@ export function App() {
             <button
               type="button"
               className={`mode-tab ${mode === 'export' ? 'is-active' : ''}`}
-              onClick={() => setMode('export')}
+              onClick={() => navigateMode('export')}
             >
               <Download size={14} />
               <span>Export</span>
@@ -655,6 +776,15 @@ export function App() {
             <Download size={14} />
             <span>Export JSON</span>
           </button>
+          <button
+            type="button"
+            className="header-btn"
+            onClick={() => setShortcutOpen(true)}
+            title="Keyboard Shortcuts (?)"
+            aria-label="Keyboard Shortcuts"
+          >
+            <HelpCircle size={14} />
+          </button>
           <div className={`save-pill ${isDirty ? 'is-dirty' : ''}`}>
             {cloudRevision !== null ? 'Drive · v' + cloudRevision + (isDirty ? ' · ยังไม่ได้บันทึก' : '') : isDirty
               ? localDraftSavedAt
@@ -664,6 +794,7 @@ export function App() {
           </div>
         </div>
       </header>
+      )}
 
       {isReadOnly && (
         <div className="warning-banner" role="status">
@@ -738,20 +869,28 @@ export function App() {
 
       {mode === 'editor' || mode === 'plan2d' ? (
         <>
-          <EditorBreadcrumbs
-            projectName={scene.projectName}
-            modeLabel={mode === 'editor' ? '3D Editor' : '2D Plan'}
-            selectedName={selectedObject?.name ?? null}
-            leftOpen={leftOpen}
-            rightOpen={rightOpen}
-            onGoProjects={() => setMode('projects')}
-            onToggleLeft={() => setLeftOpen((o) => !o)}
-            onToggleRight={() => setRightOpen((o) => !o)}
-          />
+          {!cleanPreview && (
+            <EditorBreadcrumbs
+              projectName={scene.projectName}
+              modeLabel={mode === 'editor' ? '3D Editor' : '2D Plan'}
+              selectedName={selectedObject?.name ?? null}
+              leftOpen={leftOpen}
+              rightOpen={rightOpen}
+              canBack={navIndex > 0}
+              canForward={navIndex < navHistory.length - 1}
+              onGoProjects={() => navigateMode('projects')}
+              onNavBack={navBack}
+              onNavForward={navForward}
+              onToggleLeft={() => setLeftOpen((o) => !o)}
+              onToggleRight={() => setRightOpen((o) => !o)}
+            />
+          )}
           <div
             className="studio-body"
             style={{
-              gridTemplateColumns: `${leftOpen ? '240px' : '0px'} 1fr ${rightOpen ? '272px' : '0px'}`,
+              gridTemplateColumns: cleanPreview
+                ? '0px 1fr 0px'
+                : `${leftOpen ? '240px' : '0px'} 1fr ${rightOpen ? '272px' : '0px'}`,
             }}
           >
             <aside className={`panel panel-left ${leftOpen ? '' : 'is-collapsed'}`}>
@@ -994,7 +1133,16 @@ export function App() {
           <main className="viewport-area">
             {mode === 'editor' ? (
               <>
-                <div className="gizmo-toolbar" role="toolbar" aria-label="Transform Tools">
+                {cleanPreview ? (
+                  <button
+                    type="button"
+                    className="exit-preview-pill"
+                    onClick={() => setCleanPreview(false)}
+                  >
+                    Exit Preview (Esc)
+                  </button>
+                ) : (
+                <div className="gizmo-toolbar" role="toolbar" aria-label="Transform and View Tools">
                   <button
                     type="button"
                     className={`gizmo-btn ${gizmoMode === 'select' ? 'is-active' : ''}`}
@@ -1044,7 +1192,7 @@ export function App() {
                     type="button"
                     className="gizmo-btn"
                     onClick={handleDuplicateSelected}
-                    disabled={selectedIds.length === 0}
+                    disabled={selectedIds.length === 0 || isReadOnly}
                     title="Duplicate (Cmd/Ctrl+D)"
                   >
                     <Copy size={14} />
@@ -1053,7 +1201,8 @@ export function App() {
                     <button
                       type="button"
                       className="gizmo-btn"
-                      onClick={() => commitScene((prev) => groupSelectedObjects(prev, selectedIds))}
+                      disabled={isReadOnly}
+                      onClick={() => commitScene((prev) => groupSelectedObjects(prev, selectedIds), 'Group objects')}
                       title="Group selected"
                     >
                       <Group size={14} />
@@ -1063,7 +1212,8 @@ export function App() {
                     <button
                       type="button"
                       className="gizmo-btn"
-                      onClick={() => commitScene((prev) => ungroupSelectedObjects(prev, selectedIds))}
+                      disabled={isReadOnly}
+                      onClick={() => commitScene((prev) => ungroupSelectedObjects(prev, selectedIds), 'Ungroup objects')}
                       title="Ungroup selected"
                     >
                       <Ungroup size={14} />
@@ -1074,8 +1224,12 @@ export function App() {
                     type="button"
                     className="gizmo-btn"
                     onClick={undo}
-                    disabled={past.length === 0}
-                    title="Undo (Cmd/Ctrl+Z)"
+                    disabled={past.length === 0 || isReadOnly}
+                    title={
+                      past.length > 0
+                        ? `Undo: ${past[past.length - 1].label} (Cmd/Ctrl+Z)`
+                        : 'Undo (Nothing to undo)'
+                    }
                   >
                     <Undo2 size={14} />
                   </button>
@@ -1083,8 +1237,12 @@ export function App() {
                     type="button"
                     className="gizmo-btn"
                     onClick={redo}
-                    disabled={future.length === 0}
-                    title="Redo (Cmd/Ctrl+Shift+Z)"
+                    disabled={future.length === 0 || isReadOnly}
+                    title={
+                      future.length > 0
+                        ? `Redo: ${future[0].label} (Cmd/Ctrl+Shift+Z)`
+                        : 'Redo (Nothing to redo)'
+                    }
                   >
                     <Redo2 size={14} />
                   </button>
@@ -1102,33 +1260,155 @@ export function App() {
                     type="button"
                     className="gizmo-btn"
                     onClick={() => triggerFocus('all')}
-                    title="Fit All / Reset View"
+                    title="Fit All"
                   >
                     <Maximize size={14} />
                     <span>Fit All</span>
                   </button>
+                  <button
+                    type="button"
+                    className={`gizmo-btn ${gridVisible ? 'is-active' : ''}`}
+                    onClick={() => setGridVisible((g) => !g)}
+                    title="Toggle Grid"
+                  >
+                    <Grid size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    onClick={() => setCleanPreview(true)}
+                    title="Clean Preview (Hide UI & Grid)"
+                  >
+                    <Eye size={14} />
+                    <span>Preview</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    onClick={() => {
+                      const dataUrl = viewportRef.current?.captureCleanPng();
+                      if (!dataUrl) return;
+                      const a = document.createElement('a');
+                      a.href = dataUrl;
+                      a.download = `${scene.projectName || 'focus3d'}-view.png`;
+                      a.click();
+                    }}
+                    title="Export Current View (PNG)"
+                  >
+                    <Camera size={14} />
+                  </button>
                 </div>
+                )}
+
+                {!cleanPreview && (
+                  <div className="viewport-nav-bar" role="toolbar" aria-label="Viewport Camera Navigation">
+                    <button
+                      type="button"
+                      className="gizmo-btn"
+                      disabled={!camCanBack}
+                      onClick={() => viewportRef.current?.viewBack()}
+                      title="Previous View"
+                    >
+                      <ArrowLeft size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="gizmo-btn"
+                      disabled={!camCanForward}
+                      onClick={() => viewportRef.current?.viewForward()}
+                      title="Next View"
+                    >
+                      <ArrowRight size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="gizmo-btn"
+                      onClick={() => viewportRef.current?.resetView()}
+                      title="Home / Reset View"
+                    >
+                      <RotateCcw size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="gizmo-btn"
+                      onClick={() => viewportRef.current?.zoom(0.75)}
+                      title="Zoom In"
+                    >
+                      <ZoomIn size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="gizmo-btn"
+                      onClick={() => viewportRef.current?.zoom(1.3)}
+                      title="Zoom Out"
+                    >
+                      <ZoomOut size={13} />
+                    </button>
+                    <select
+                      className="view-preset-select"
+                      aria-label="Camera View Preset"
+                      defaultValue="iso"
+                      onChange={(e) => viewportRef.current?.setPreset(e.target.value as CameraPreset)}
+                    >
+                      <option value="iso">Iso</option>
+                      <option value="top">Top</option>
+                      <option value="front">Front</option>
+                      <option value="back">Back</option>
+                      <option value="left">Left</option>
+                      <option value="right">Right</option>
+                    </select>
+                    <button
+                      type="button"
+                      className={`gizmo-btn ${isOrtho ? 'is-active' : ''}`}
+                      onClick={() => viewportRef.current?.toggleProjection()}
+                      title="Toggle Perspective / Orthographic"
+                    >
+                      <span>{isOrtho ? 'Ortho' : 'Persp'}</span>
+                    </button>
+                  </div>
+                )}
 
                 <Viewport3D
+                  ref={viewportRef}
                   workspace={scene.workspace}
                   floor={scene.floor}
                   objects={scene.objects}
                   selectedId={selectedId}
                   gizmoMode={isReadOnly ? 'select' : gizmoMode}
                   snapEnabled={snapEnabled}
+                  gridVisible={gridVisible}
+                  cleanPreview={cleanPreview}
                   focusRequest={focusRequest}
                   assetStore={assetStoreRef.current}
                   assetVersion={assetVersion}
                   onSelect={setSelectedId}
                   onFocusObject={(id) => triggerFocus(id)}
+                  onTransformStart={() => {
+                    preDragSceneRef.current = currentScene.current;
+                  }}
+                  onTransformEnd={() => {
+                    const before = preDragSceneRef.current;
+                    preDragSceneRef.current = null;
+                    if (before && before !== currentScene.current) {
+                      setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), { scene: before, label: 'Transform object' }]);
+                      setFuture([]);
+                      setIsDirty(true);
+                    }
+                  }}
                   onTransformChange={(id, patch) => {
                     if (isReadOnly) return;
-                    commitScene((prev) => ({
+                    setScene((prev) => ({
                       ...prev,
                       objects: prev.objects.map((obj) =>
                         obj.id === id && !obj.locked ? { ...obj, ...patch } : obj,
                       ),
                     }));
+                    setIsDirty(true);
+                  }}
+                  onCameraHistoryChange={(back, fwd, ortho) => {
+                    setCamCanBack(back);
+                    setCamCanForward(fwd);
+                    setIsOrtho(ortho);
                   }}
                   onAssetError={(msg) => setBannerError(msg)}
                 />
@@ -1182,6 +1462,90 @@ export function App() {
                     </span>
                   </div>
                 )}
+
+                <div className="quick-actions-bar">
+                  <button
+                    type="button"
+                    className={`gizmo-btn ${isIsolated ? 'is-active' : ''}`}
+                    onClick={toggleIsolate}
+                    title="Isolate / Exit Isolate"
+                  >
+                    <Crosshair size={13} />
+                    <span>{isIsolated ? 'Exit Isolate' : 'Isolate'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    disabled={Boolean(selectedObject.locked) || isReadOnly}
+                    onClick={() =>
+                      commitScene(
+                        (prev) => ({
+                          ...prev,
+                          objects: centerSelectedOnFloor(prev.objects, selectedIds),
+                        }),
+                        'Center on floor',
+                      )
+                    }
+                    title="Center on floor (X=0, Z=0)"
+                  >
+                    <span>Center</span>
+                  </button>
+                  {selectedIds.length >= 2 && (
+                    <>
+                      <button
+                        type="button"
+                        className="gizmo-btn"
+                        disabled={isReadOnly}
+                        onClick={() =>
+                          commitScene(
+                            (prev) => ({
+                              ...prev,
+                              objects: alignSelectedObjects(prev.objects, selectedIds, 'x'),
+                            }),
+                            'Align X',
+                          )
+                        }
+                      >
+                        <span>Align X</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="gizmo-btn"
+                        disabled={isReadOnly}
+                        onClick={() =>
+                          commitScene(
+                            (prev) => ({
+                              ...prev,
+                              objects: alignSelectedObjects(prev.objects, selectedIds, 'z'),
+                            }),
+                            'Align Z',
+                          )
+                        }
+                      >
+                        <span>Align Z</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    disabled={Boolean(selectedObject.locked) || isReadOnly}
+                    onClick={() => {
+                      if (!window.confirm('รีเซ็ตตำแหน่งและการหมุนของวัตถุที่เลือก?')) return;
+                      commitScene(
+                        (prev) => ({
+                          ...prev,
+                          objects: resetSelectedTransforms(prev.objects, selectedIds),
+                        }),
+                        'Reset transform',
+                      );
+                    }}
+                    title="Reset Position & Rotation"
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset</span>
+                  </button>
+                </div>
 
                 <label className="field">
                   <span>Name</span>
@@ -1438,6 +1802,28 @@ export function App() {
       ) : (
         <ExportPanel scene={scene} assetStore={assetStoreRef.current} />
       )}
+
+      <ShortcutModal open={shortcutOpen} onClose={() => setShortcutOpen(false)} />
+      <UnsavedModal
+        open={unsavedModalOpen}
+        projectName={scene.projectName}
+        onCancel={() => setUnsavedModalOpen(false)}
+        onDiscardAndLeave={() => {
+          setUnsavedModalOpen(false);
+          setIsDirty(false);
+          setMode('projects');
+          setNavHistory((prev) => [...prev.slice(0, navIndex + 1), 'projects']);
+          setNavIndex((idx) => idx + 1);
+        }}
+        onSaveAndLeave={() => {
+          void handleSaveProject().then(() => {
+            setUnsavedModalOpen(false);
+            setMode('projects');
+            setNavHistory((prev) => [...prev.slice(0, navIndex + 1), 'projects']);
+            setNavIndex((idx) => idx + 1);
+          });
+        }}
+      />
     </div>
   );
 }

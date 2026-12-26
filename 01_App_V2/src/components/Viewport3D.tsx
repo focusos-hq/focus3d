@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -8,6 +8,22 @@ import type { AssetStore } from '../assets/assetStore';
 import type { FloorSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene';
 
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
+export type CameraPreset = 'top' | 'front' | 'back' | 'left' | 'right' | 'iso';
+
+interface CameraPose {
+  pos: [number, number, number];
+  target: [number, number, number];
+}
+
+export interface Viewport3DHandle {
+  viewBack: () => void;
+  viewForward: () => void;
+  resetView: () => void;
+  zoom: (factor: number) => void;
+  setPreset: (preset: CameraPreset) => void;
+  toggleProjection: () => void;
+  captureCleanPng: () => string | null;
+}
 
 interface TransformPatch {
   position: Vec3;
@@ -22,12 +38,17 @@ interface Viewport3DProps {
   selectedId: string | null;
   gizmoMode: GizmoMode;
   snapEnabled: boolean;
+  gridVisible?: boolean;
+  cleanPreview?: boolean;
   focusRequest: { targetId: string | 'all'; seq: number } | null;
   assetStore: AssetStore;
   assetVersion: number;
   onSelect: (id: string | null, additive?: boolean) => void;
   onFocusObject?: (id: string) => void;
   onTransformChange: (id: string, patch: TransformPatch) => void;
+  onTransformStart?: () => void;
+  onTransformEnd?: () => void;
+  onCameraHistoryChange?: (canBack: boolean, canForward: boolean, isOrtho: boolean) => void;
   onAssetError?: (message: string) => void;
 }
 
@@ -80,24 +101,36 @@ function findObjectId(obj: THREE.Object3D | null): string | null {
   return null;
 }
 
-export function Viewport3D({
-  workspace = 'booth',
-  floor,
-  objects,
-  selectedId,
-  gizmoMode,
-  snapEnabled,
-  focusRequest,
-  assetStore,
-  assetVersion,
-  onSelect,
-  onFocusObject,
-  onTransformChange,
-  onAssetError,
-}: Viewport3DProps) {
+export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function Viewport3D(
+  {
+    workspace = 'booth',
+    floor,
+    objects,
+    selectedId,
+    gizmoMode,
+    snapEnabled,
+    gridVisible = true,
+    cleanPreview = false,
+    focusRequest,
+    assetStore,
+    assetVersion,
+    onSelect,
+    onFocusObject,
+    onTransformChange,
+    onTransformStart,
+    onTransformEnd,
+    onCameraHistoryChange,
+    onAssetError,
+  },
+  ref,
+) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const perspCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const orthoCameraRef = useRef<THREE.OrthographicCamera | null>(null);
+  const activeCameraRef = useRef<THREE.PerspectiveCamera | THREE.OrthographicCamera | null>(null);
+  const isOrthoRef = useRef(false);
   const controlsRef = useRef<OrbitControls | null>(null);
   const transformRef = useRef<TransformControls | null>(null);
   const objectMapRef = useRef<Map<string, THREE.Object3D>>(new Map());
@@ -106,6 +139,9 @@ export function Viewport3D({
   const selectionBoxRef = useRef<THREE.BoxHelper | null>(null);
   const isGizmoDraggingRef = useRef(false);
   const pendingFocusIdRef = useRef<string | null>(null);
+  const camPastRef = useRef<CameraPose[]>([]);
+  const camFutureRef = useRef<CameraPose[]>([]);
+  const isRestoringCamRef = useRef(false);
   const cameraAnimRef = useRef<{
     startPos: THREE.Vector3;
     endPos: THREE.Vector3;
@@ -123,39 +159,105 @@ export function Viewport3D({
   onFocusRef.current = onFocusObject;
   const onTransformRef = useRef(onTransformChange);
   onTransformRef.current = onTransformChange;
+  const onTransformStartRef = useRef(onTransformStart);
+  onTransformStartRef.current = onTransformStart;
+  const onTransformEndRef = useRef(onTransformEnd);
+  onTransformEndRef.current = onTransformEnd;
+  const onCamHistoryRef = useRef(onCameraHistoryChange);
+  onCamHistoryRef.current = onCameraHistoryChange;
   const onAssetErrorRef = useRef(onAssetError);
   onAssetErrorRef.current = onAssetError;
 
-  const frameBox = (box: THREE.Box3) => {
-    const camera = cameraRef.current;
+  const notifyCamState = () => {
+    onCamHistoryRef.current?.(
+      camPastRef.current.length > 0,
+      camFutureRef.current.length > 0,
+      isOrthoRef.current,
+    );
+  };
+
+  const getCurrentPose = (): CameraPose | null => {
+    const cam = activeCameraRef.current;
+    const controls = controlsRef.current;
+    if (!cam || !controls) return null;
+    return {
+      pos: [cam.position.x, cam.position.y, cam.position.z],
+      target: [controls.target.x, controls.target.y, controls.target.z],
+    };
+  };
+
+  const pushCameraHistory = () => {
+    if (isRestoringCamRef.current) return;
+    const pose = getCurrentPose();
+    if (!pose) return;
+    const prev = camPastRef.current[camPastRef.current.length - 1];
+    if (
+      prev &&
+      Math.hypot(prev.pos[0] - pose.pos[0], prev.pos[1] - pose.pos[1], prev.pos[2] - pose.pos[2]) < 1e-4 &&
+      Math.hypot(prev.target[0] - pose.target[0], prev.target[1] - pose.target[1], prev.target[2] - pose.target[2]) < 1e-4
+    ) {
+      return;
+    }
+    camPastRef.current = [...camPastRef.current.slice(-29), pose];
+    camFutureRef.current = [];
+    notifyCamState();
+  };
+
+  const animateToPose = (endPos: THREE.Vector3, endTarget: THREE.Vector3) => {
+    const camera = activeCameraRef.current;
+    const controls = controlsRef.current;
+    const persp = perspCameraRef.current;
+    const ortho = orthoCameraRef.current;
+    if (!camera || !controls) return;
+
+    const dist = Math.max(0.05, endPos.distanceTo(endTarget));
+    if (persp) {
+      persp.near = Math.max(0.001, Math.min(0.1, dist / 200));
+      persp.far = Math.max(200, dist * 50);
+      persp.updateProjectionMatrix();
+    }
+    if (ortho && containerRef.current) {
+      const aspect = (containerRef.current.clientWidth || 800) / (containerRef.current.clientHeight || 600);
+      const halfH = dist * Math.tan(THREE.MathUtils.degToRad(45) / 2);
+      ortho.left = -halfH * aspect;
+      ortho.right = halfH * aspect;
+      ortho.top = halfH;
+      ortho.bottom = -halfH;
+      ortho.near = Math.max(0.001, Math.min(0.1, dist / 200));
+      ortho.far = Math.max(200, dist * 50);
+      ortho.updateProjectionMatrix();
+    }
+
+    cameraAnimRef.current = {
+      startPos: camera.position.clone(),
+      endPos,
+      startTarget: controls.target.clone(),
+      endTarget,
+      startTime: performance.now(),
+      duration: 240,
+    };
+  };
+
+  const frameBox = (box: THREE.Box3, customDir?: THREE.Vector3) => {
+    const camera = activeCameraRef.current;
     const controls = controlsRef.current;
     if (!camera || !controls || box.isEmpty()) return;
 
+    pushCameraHistory();
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z, 0.02);
-    const fovRad = THREE.MathUtils.degToRad(camera.fov);
+    const fovRad = THREE.MathUtils.degToRad(45);
     const dist = Math.max(0.08, (maxDim / 2 / Math.tan(fovRad / 2)) * 1.65);
 
-    const dir = camera.position.clone().sub(controls.target);
+    const dir = customDir ? customDir.clone() : camera.position.clone().sub(controls.target);
     if (dir.lengthSq() < 1e-6) {
       dir.set(0.65, 0.5, 0.8);
     }
     dir.normalize();
 
     const endPos = center.clone().addScaledVector(dir, dist);
-    camera.near = Math.max(0.001, Math.min(0.1, dist / 200));
-    camera.far = Math.max(200, dist * 50);
-    camera.updateProjectionMatrix();
-
-    cameraAnimRef.current = {
-      startPos: camera.position.clone(),
-      endPos,
-      startTarget: controls.target.clone(),
-      endTarget: center,
-      startTime: performance.now(),
-      duration: 260,
-    };
+    animateToPose(endPos, center);
   };
 
   const frameTarget = (targetId: string | 'all') => {
@@ -196,6 +298,119 @@ export function Viewport3D({
     frameBox(box);
   };
 
+  useImperativeHandle(ref, () => ({
+    viewBack: () => {
+      const prev = camPastRef.current[camPastRef.current.length - 1];
+      const curr = getCurrentPose();
+      if (!prev || !curr) return;
+      camPastRef.current = camPastRef.current.slice(0, -1);
+      camFutureRef.current = [curr, ...camFutureRef.current.slice(0, 29)];
+      isRestoringCamRef.current = true;
+      animateToPose(new THREE.Vector3(...prev.pos), new THREE.Vector3(...prev.target));
+      window.setTimeout(() => { isRestoringCamRef.current = false; }, 260);
+      notifyCamState();
+    },
+    viewForward: () => {
+      const next = camFutureRef.current[0];
+      const curr = getCurrentPose();
+      if (!next || !curr) return;
+      camFutureRef.current = camFutureRef.current.slice(1);
+      camPastRef.current = [...camPastRef.current.slice(-29), curr];
+      isRestoringCamRef.current = true;
+      animateToPose(new THREE.Vector3(...next.pos), new THREE.Vector3(...next.target));
+      window.setTimeout(() => { isRestoringCamRef.current = false; }, 260);
+      notifyCamState();
+    },
+    resetView: () => {
+      const allBox = new THREE.Box3();
+      if (floorMeshRef.current) allBox.expandByObject(floorMeshRef.current);
+      for (const obj3d of objectMapRef.current.values()) {
+        if (obj3d.visible) allBox.expandByObject(obj3d);
+      }
+      if (!allBox.isEmpty()) {
+        frameBox(allBox, new THREE.Vector3(0.65, 0.5, 0.8));
+      }
+    },
+    zoom: (factor: number) => {
+      const cam = activeCameraRef.current;
+      const controls = controlsRef.current;
+      if (!cam || !controls) return;
+      pushCameraHistory();
+      const offset = cam.position.clone().sub(controls.target).multiplyScalar(factor);
+      if (offset.length() < 0.04) offset.setLength(0.04);
+      animateToPose(controls.target.clone().add(offset), controls.target.clone());
+    },
+    setPreset: (preset: CameraPreset) => {
+      const dirs: Record<CameraPreset, THREE.Vector3> = {
+        top: new THREE.Vector3(0, 1, 0.001),
+        front: new THREE.Vector3(0, 0.15, 1),
+        back: new THREE.Vector3(0, 0.15, -1),
+        left: new THREE.Vector3(-1, 0.15, 0),
+        right: new THREE.Vector3(1, 0.15, 0),
+        iso: new THREE.Vector3(0.65, 0.5, 0.8),
+      };
+      const allBox = new THREE.Box3();
+      if (floorMeshRef.current) allBox.expandByObject(floorMeshRef.current);
+      for (const obj3d of objectMapRef.current.values()) {
+        if (obj3d.visible) allBox.expandByObject(obj3d);
+      }
+      if (!allBox.isEmpty()) {
+        frameBox(allBox, dirs[preset]);
+      }
+    },
+    toggleProjection: () => {
+      const persp = perspCameraRef.current;
+      const ortho = orthoCameraRef.current;
+      const controls = controlsRef.current;
+      const transform = transformRef.current;
+      if (!persp || !ortho || !controls || !transform) return;
+
+      const current = activeCameraRef.current ?? persp;
+      const dist = Math.max(0.05, current.position.distanceTo(controls.target));
+      const nextOrtho = !isOrthoRef.current;
+      const nextCam = nextOrtho ? ortho : persp;
+
+      nextCam.position.copy(current.position);
+      nextCam.quaternion.copy(current.quaternion);
+      if (nextOrtho && containerRef.current) {
+        const aspect = (containerRef.current.clientWidth || 800) / (containerRef.current.clientHeight || 600);
+        const halfH = dist * Math.tan(THREE.MathUtils.degToRad(45) / 2);
+        ortho.left = -halfH * aspect;
+        ortho.right = halfH * aspect;
+        ortho.top = halfH;
+        ortho.bottom = -halfH;
+        ortho.near = Math.max(0.001, Math.min(0.1, dist / 200));
+        ortho.far = Math.max(200, dist * 50);
+        ortho.updateProjectionMatrix();
+      }
+      activeCameraRef.current = nextCam;
+      isOrthoRef.current = nextOrtho;
+      controls.object = nextCam;
+      transform.camera = nextCam;
+      controls.update();
+      notifyCamState();
+    },
+    captureCleanPng: () => {
+      const renderer = rendererRef.current;
+      const scene = sceneRef.current;
+      const cam = activeCameraRef.current;
+      if (!renderer || !scene || !cam) return null;
+      const prevBoxVis = selectionBoxRef.current?.visible ?? false;
+      const prevGridVis = gridRef.current?.visible ?? false;
+      const prevTransformVis = transformRef.current?.visible ?? false;
+      if (selectionBoxRef.current) selectionBoxRef.current.visible = false;
+      if (gridRef.current) gridRef.current.visible = false;
+      if (transformRef.current) transformRef.current.visible = false;
+      renderer.render(scene, cam);
+      const dataUrl = renderer.domElement.toDataURL('image/png');
+      if (selectionBoxRef.current) selectionBoxRef.current.visible = prevBoxVis;
+      if (gridRef.current) gridRef.current.visible = prevGridVis;
+      if (transformRef.current) transformRef.current.visible = prevTransformVis;
+      renderer.render(scene, cam);
+      return dataUrl;
+    },
+  }));
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -206,16 +421,23 @@ export function Viewport3D({
 
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 600;
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.01, 500);
+    const aspect = width / height;
+    const camera = new THREE.PerspectiveCamera(45, aspect, 0.01, 500);
     camera.position.set(5, 4.2, 6);
-    cameraRef.current = camera;
+    perspCameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const ortho = new THREE.OrthographicCamera(-5 * aspect, 5 * aspect, 5, -5, 0.01, 500);
+    ortho.position.copy(camera.position);
+    orthoCameraRef.current = ortho;
+    activeCameraRef.current = camera;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -224,6 +446,7 @@ export function Viewport3D({
     controlsRef.current = controls;
     const cancelCamAnim = () => {
       cameraAnimRef.current = null;
+      pushCameraHistory();
     };
     controls.addEventListener('start', cancelCamAnim);
 
@@ -236,6 +459,11 @@ export function Viewport3D({
       const dragging = Boolean((event as unknown as { value: boolean }).value);
       isGizmoDraggingRef.current = dragging;
       controls.enabled = !dragging;
+      if (dragging) {
+        onTransformStartRef.current?.();
+      } else {
+        onTransformEndRef.current?.();
+      }
     };
 
     const handleObjectChange = () => {
@@ -290,7 +518,8 @@ export function Viewport3D({
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
+      const cam = activeCameraRef.current ?? camera;
+      raycaster.setFromCamera(pointer, cam);
 
       const roots = Array.from(objectMapRef.current.values()).filter((o) => o.visible);
       const hits = raycaster.intersectObjects(roots, true);
@@ -305,7 +534,8 @@ export function Viewport3D({
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
+      const cam = activeCameraRef.current ?? camera;
+      raycaster.setFromCamera(pointer, cam);
 
       const roots = Array.from(objectMapRef.current.values()).filter((o) => o.visible);
       const hits = raycaster.intersectObjects(roots, true);
@@ -328,8 +558,16 @@ export function Viewport3D({
         const w = container.clientWidth;
         const h = container.clientHeight;
         if (w === 0 || h === 0) return;
-        camera.aspect = w / h;
+        const a = w / h;
+        camera.aspect = a;
         camera.updateProjectionMatrix();
+        const dist = Math.max(0.05, ortho.position.distanceTo(controls.target));
+        const halfH = dist * Math.tan(THREE.MathUtils.degToRad(45) / 2);
+        ortho.left = -halfH * a;
+        ortho.right = halfH * a;
+        ortho.top = halfH;
+        ortho.bottom = -halfH;
+        ortho.updateProjectionMatrix();
         renderer.setSize(w, h);
       });
     });
@@ -338,11 +576,12 @@ export function Viewport3D({
     let rafId = 0;
     const animate = () => {
       rafId = requestAnimationFrame(animate);
+      const cam = activeCameraRef.current ?? camera;
       const anim = cameraAnimRef.current;
       if (anim) {
         const rawT = Math.min(1, (performance.now() - anim.startTime) / anim.duration);
         const eased = 1 - Math.pow(1 - rawT, 3);
-        camera.position.lerpVectors(anim.startPos, anim.endPos, eased);
+        cam.position.lerpVectors(anim.startPos, anim.endPos, eased);
         controls.target.lerpVectors(anim.startTarget, anim.endTarget, eased);
         if (rawT >= 1) {
           cameraAnimRef.current = null;
@@ -352,7 +591,7 @@ export function Viewport3D({
       if (selectionBoxRef.current) {
         selectionBoxRef.current.update();
       }
-      renderer.render(scene, camera);
+      renderer.render(scene, cam);
     };
     animate();
 
@@ -377,7 +616,10 @@ export function Viewport3D({
       }
       objectMapRef.current.clear();
       transformRef.current = null;
-      cameraRef.current = null;
+      perspCameraRef.current = null;
+      orthoCameraRef.current = null;
+      activeCameraRef.current = null;
+      rendererRef.current = null;
       controlsRef.current = null;
       sceneRef.current = null;
     };
@@ -587,7 +829,7 @@ export function Viewport3D({
     transform.setTranslationSnap(snapEnabled ? snapStep : null);
     transform.setRotationSnap(snapEnabled ? THREE.MathUtils.degToRad(15) : null);
 
-    if (target && selectedObj && selectedObj.visible !== false) {
+    if (target && selectedObj && selectedObj.visible !== false && !cleanPreview) {
       const isLocked = Boolean(selectedObj.locked);
       const helper = new THREE.BoxHelper(target, isLocked ? 0x94a3b8 : 0x2563eb);
       scene.add(helper);
@@ -602,7 +844,13 @@ export function Viewport3D({
     } else {
       transform.detach();
     }
-  }, [objects, selectedId, gizmoMode, snapEnabled, assetStore, assetVersion]);
+  }, [objects, selectedId, gizmoMode, snapEnabled, cleanPreview, assetStore, assetVersion, workspace]);
+
+  useEffect(() => {
+    if (gridRef.current) {
+      gridRef.current.visible = gridVisible && !cleanPreview;
+    }
+  }, [gridVisible, cleanPreview, workspace, floor.width, floor.depth]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -610,4 +858,4 @@ export function Viewport3D({
   }, [focusRequest]);
 
   return <div ref={containerRef} className="viewport-canvas" />;
-}
+});
