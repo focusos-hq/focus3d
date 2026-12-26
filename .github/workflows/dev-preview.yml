@@ -1,8 +1,8 @@
-name: Deploy V2 Dev Preview
+name: Deploy V2 Production
 
 on:
   push:
-    branches: [develop]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -11,12 +11,12 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages-dev-preview
+  group: pages-production
   cancel-in-progress: true
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/develop'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -30,9 +30,11 @@ jobs:
           cache-dependency-path: 01_App_V2/package-lock.json
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run build -- --base=/focus3d/
+      - run: node qa/private.mjs && node qa/roundtrip.mjs
+      - run: npm run build -- --mode release --base=/focus3d/
         env:
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
+      - run: node qa/dist.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: 01_App_V2/dist
