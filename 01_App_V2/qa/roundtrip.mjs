@@ -19,8 +19,8 @@ try {
   }
   assert.throws(()=>parseSceneJson('{}'));
   const p95=times.sort((a,b)=>a-b)[18];
-  console.log({objects:objects.length,assets:assets.length,iterations:20,p95,budgetMs:500});
-  assert.ok(p95<500);
+  console.log({objects:objects.length,assets:assets.length,iterations:20,p95,budgetMs:100});
+  assert.ok(p95<=100);
   const {GoogleDriveStorageAdapter}=await server.ssrLoadModule('/src/storage/google/googleDriveAdapter.ts');
   const old=global.fetch;
   try {
