@@ -1,0 +1,1136 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Box,
+  Copy,
+  Cylinder,
+  Download,
+  Eye,
+  EyeOff,
+  FileBox,
+  FolderOpen,
+  Group,
+  Image as ImageIcon,
+  Layers,
+  Lock,
+  Magnet,
+  Maximize2,
+  MousePointer,
+  Move,
+  Plus,
+  Redo2,
+  RotateCw,
+  Ruler,
+  Save,
+  Square,
+  Trash2,
+  Undo2,
+  Ungroup,
+  Unlock,
+  Upload,
+} from 'lucide-react';
+import { AssetStore, isImageAsset, isModelAsset } from './assets/assetStore';
+import { EditorBreadcrumbs } from './components/editor/EditorBreadcrumbs';
+import { ProjectHome } from './components/home/ProjectHome';
+import { Plan2DView } from './components/Plan2DView';
+import { Viewport3D, type GizmoMode } from './components/Viewport3D';
+import { SAMPLE_BOOTH_FIXTURE } from './fixtures/sampleBooth';
+import { parseSceneJson, serializeSceneJson } from './lib/schemaAdapter';
+import { PartsPanel } from './parts/PartsPanel';
+import {
+  duplicateSelectedObjects,
+  groupSelectedObjects,
+  toggleObjectFlag,
+  ungroupSelectedObjects,
+} from './scene/objectOps';
+import {
+  clearActiveDraft,
+  loadActiveDraft,
+  saveLocalDraft,
+  type LocalDraftRecord,
+} from './storage/local/draftDb';
+import { LocalProjectStorageAdapter } from './storage/localProjectStore';
+import type { PrimitiveKind, SceneObject, SceneState } from './types/scene';
+
+type WorkspaceMode = 'projects' | 'editor' | 'plan2d' | 'export';
+type BoothPreset = 'stage' | 'stair' | 'counter';
+
+const MAX_HISTORY = 50;
+
+function createObject(kind: PrimitiveKind, index: number): SceneObject {
+  const labels: Record<PrimitiveKind, string> = {
+    box: 'Box',
+    cylinder: 'Pillar',
+    plane: 'Panel',
+    model: '3D Model',
+  };
+  const y = kind === 'plane' ? 1.2 : kind === 'model' ? 0 : 0.5;
+  return {
+    id: `${kind}-${Date.now()}-${index}`,
+    name: `${labels[kind]} ${index}`,
+    kind,
+    position: { x: 0, y, z: 0 },
+    rotation: { x: 0, y: 0, z: 0 },
+    scale: kind === 'plane' ? { x: 2, y: 2.4, z: 1 } : { x: 1, y: 1, z: 1 },
+    color: '#3b82f6',
+  };
+}
+
+function createPresetObject(preset: BoothPreset, index: number): SceneObject {
+  switch (preset) {
+    case 'stage':
+      return {
+        id: `stage-${Date.now()}-${index}`,
+        name: `Stage ${index}`,
+        kind: 'box',
+        position: { x: 0, y: 0.2, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 3, y: 0.4, z: 2 },
+        color: '#64748b',
+      };
+    case 'stair':
+      return {
+        id: `stair-${Date.now()}-${index}`,
+        name: `Stair ${index}`,
+        kind: 'box',
+        position: { x: 0, y: 0.15, z: 1.3 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1.4, y: 0.3, z: 0.6 },
+        color: '#94a3b8',
+      };
+    case 'counter':
+      return {
+        id: `counter-${Date.now()}-${index}`,
+        name: `Counter ${index}`,
+        kind: 'box',
+        position: { x: 0, y: 0.45, z: 0.8 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1.6, y: 0.9, z: 0.6 },
+        color: '#e2e8f0',
+      };
+  }
+}
+
+export function App() {
+  const [mode, setMode] = useState<WorkspaceMode>('editor');
+  const [leftTab, setLeftTab] = useState<'objects' | 'parts'>('objects');
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
+  const [snapEnabled, setSnapEnabled] = useState(false);
+  const [scene, setScene] = useState<SceneState>(SAMPLE_BOOTH_FIXTURE);
+  const [past, setPast] = useState<SceneState[]>([]);
+  const [future, setFuture] = useState<SceneState[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>(
+    SAMPLE_BOOTH_FIXTURE.objects[0]?.id ? [SAMPLE_BOOTH_FIXTURE.objects[0].id] : [],
+  );
+  const selectedId = selectedIds[selectedIds.length - 1] ?? null;
+  const setSelectedId = useCallback((id: string | null, additive = false) => {
+    if (!id) {
+      if (!additive) setSelectedIds([]);
+      return;
+    }
+    setSelectedIds((prev) => {
+      if (!additive) return [id];
+      return prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+    });
+  }, []);
+  const [isDirty, setIsDirty] = useState(false);
+  const [localDraftSavedAt, setLocalDraftSavedAt] = useState<string | null>(null);
+  const [pendingRecovery, setPendingRecovery] = useState<LocalDraftRecord | null>(null);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [assetVersion, setAssetVersion] = useState(0);
+
+  const assetStoreRef = useRef<AssetStore>(new AssetStore());
+  const storageRef = useRef<LocalProjectStorageAdapter>(new LocalProjectStorageAdapter());
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const assetInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const store = assetStoreRef.current;
+    void loadActiveDraft().then((draft) => {
+      if (draft && draft.isDirty) {
+        setPendingRecovery(draft);
+      }
+    });
+    return () => {
+      store.disposeAll();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const timer = window.setTimeout(() => {
+      void saveLocalDraft(scene, true)
+        .then((savedAt) => setLocalDraftSavedAt(savedAt))
+        .catch(() => {
+          // keep isDirty true; do not claim saved
+        });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [scene, isDirty]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
+
+  const selectedObject = useMemo(
+    () => scene.objects.find((obj) => obj.id === selectedId) ?? null,
+    [scene.objects, selectedId],
+  );
+
+  const missingAssetIds = useMemo(() => {
+    const missing = new Set<string>();
+    for (const obj of scene.objects) {
+      if (obj.assetRef && !assetStoreRef.current.hasAsset(obj.assetRef)) {
+        missing.add(obj.assetRef);
+      }
+    }
+    return Array.from(missing);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene.objects, assetVersion]);
+
+  const commitScene = useCallback((updater: (prev: SceneState) => SceneState) => {
+    setScene((prev) => {
+      const next = updater(prev);
+      if (next === prev) return prev;
+      setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), prev]);
+      setFuture([]);
+      setIsDirty(true);
+      return next;
+    });
+  }, []);
+
+  const undo = useCallback(() => {
+    setPast((prevPast) => {
+      if (prevPast.length === 0) return prevPast;
+      const previous = prevPast[prevPast.length - 1];
+      setScene((curr) => {
+        setFuture((f) => [curr, ...f.slice(0, MAX_HISTORY - 1)]);
+        return previous;
+      });
+      setIsDirty(true);
+      return prevPast.slice(0, -1);
+    });
+  }, []);
+
+  const redo = useCallback(() => {
+    setFuture((prevFuture) => {
+      if (prevFuture.length === 0) return prevFuture;
+      const next = prevFuture[0];
+      setScene((curr) => {
+        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), curr]);
+        return next;
+      });
+      setIsDirty(true);
+      return prevFuture.slice(1);
+    });
+  }, []);
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    let createdIds: string[] = [];
+    commitScene((prev) => {
+      const { nextObjects, newIds } = duplicateSelectedObjects(prev.objects, selectedIds);
+      createdIds = newIds;
+      return { ...prev, objects: nextObjects };
+    });
+    if (createdIds.length > 0) {
+      setSelectedIds(createdIds);
+    }
+  }, [selectedIds, commitScene]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const isMod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+
+      if (isMod && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          redo();
+        } else {
+          undo();
+        }
+        return;
+      }
+      if (isMod && key === 'y') {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (isMod && key === 'd') {
+        e.preventDefault();
+        handleDuplicateSelected();
+        return;
+      }
+
+      if (key === 'v' || key === 'escape') setGizmoMode('select');
+      if (key === 'w') setGizmoMode('translate');
+      if (key === 'e') setGizmoMode('rotate');
+      if (key === 'r') setGizmoMode('scale');
+      if (key === '[') setLeftOpen((o) => !o);
+      if (key === ']') setRightOpen((o) => !o);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [undo, redo, handleDuplicateSelected]);
+
+  const addObject = (kind: PrimitiveKind) => {
+    const next = createObject(kind, scene.objects.length + 1);
+    commitScene((prev) => ({
+      ...prev,
+      objects: [...prev.objects, next],
+    }));
+    setSelectedId(next.id);
+  };
+
+  const addPreset = (preset: BoothPreset) => {
+    const next = createPresetObject(preset, scene.objects.length + 1);
+    commitScene((prev) => ({
+      ...prev,
+      objects: [...prev.objects, next],
+    }));
+    setSelectedId(next.id);
+  };
+
+  const updateSelected = (updater: (obj: SceneObject) => SceneObject) => {
+    if (!selectedId) return;
+    commitScene((prev) => ({
+      ...prev,
+      objects: prev.objects.map((obj) => (obj.id === selectedId ? updater(obj) : obj)),
+    }));
+  };
+
+  const deleteSelected = () => {
+    if (selectedIds.length === 0) return;
+    const lockedIds = new Set(
+      scene.objects.filter((o) => selectedIds.includes(o.id) && o.locked).map((o) => o.id),
+    );
+    const removable = new Set(selectedIds.filter((id) => !lockedIds.has(id)));
+    if (removable.size === 0) return;
+    commitScene((prev) => ({
+      ...prev,
+      objects: prev.objects.filter((obj) => !removable.has(obj.id)),
+    }));
+    setSelectedIds([]);
+  };
+
+  const updateFloorSize = (axis: 'width' | 'depth', rawValue: string) => {
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.min(100, Math.max(1, parsed));
+    commitScene((prev) => ({
+      ...prev,
+      floor: { ...prev.floor, [axis]: clamped },
+    }));
+  };
+
+  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const imported = parseSceneJson(text);
+      setScene(imported);
+      setPast([]);
+      setFuture([]);
+      setSelectedId(imported.objects[0]?.id ?? null);
+      setIsDirty(false);
+      setBannerError(null);
+      setMode('editor');
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'ไม่สามารถอ่านไฟล์ JSON ได้');
+    }
+  };
+
+  const handleImportAsset = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const { assetRef } = await assetStoreRef.current.importFile(file, scene.assets);
+      setAssetVersion((v) => v + 1);
+      setBannerError(null);
+
+      if (isModelAsset(assetRef)) {
+        const modelObj: SceneObject = {
+          id: `model-${Date.now()}-${scene.objects.length + 1}`,
+          name: assetRef.name.replace(/\.(glb|gltf)$/i, ''),
+          kind: 'model',
+          position: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+          color: '#ffffff',
+          assetRef: assetRef.assetId,
+        };
+        commitScene((prev) => ({
+          ...prev,
+          assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
+            ? prev.assets
+            : [...prev.assets, assetRef],
+          objects: [...prev.objects, modelObj],
+        }));
+        setSelectedId(modelObj.id);
+      } else if (isImageAsset(assetRef)) {
+        if (selectedObject && selectedObject.kind !== 'model') {
+          commitScene((prev) => ({
+            ...prev,
+            assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
+              ? prev.assets
+              : [...prev.assets, assetRef],
+            objects: prev.objects.map((obj) =>
+              obj.id === selectedObject.id ? { ...obj, assetRef: assetRef.assetId } : obj,
+            ),
+          }));
+        } else {
+          const panelObj: SceneObject = {
+            id: `panel-${Date.now()}-${scene.objects.length + 1}`,
+            name: assetRef.name.replace(/\.(png|jpg|jpeg|webp)$/i, ''),
+            kind: 'plane',
+            position: { x: 0, y: 1.2, z: 0 },
+            rotation: { x: 0, y: 0, z: 0 },
+            scale: { x: 2, y: 2.4, z: 1 },
+            color: '#ffffff',
+            assetRef: assetRef.assetId,
+          };
+          commitScene((prev) => ({
+            ...prev,
+            assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
+              ? prev.assets
+              : [...prev.assets, assetRef],
+            objects: [...prev.objects, panelObj],
+          }));
+          setSelectedId(panelObj.id);
+        }
+      }
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'นำเข้าไฟล์ asset ไม่สำเร็จ');
+    }
+  };
+
+  const handleSaveProject = async () => {
+    try {
+      const { revision } = await storageRef.current.saveProject(scene, scene.revision);
+      setScene((prev) => ({ ...prev, revision }));
+      setIsDirty(false);
+      setLocalDraftSavedAt(null);
+      setPendingRecovery(null);
+      await clearActiveDraft();
+      setBannerError(null);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'บันทึกโปรเจกต์ไม่สำเร็จ');
+    }
+  };
+
+  const handleExportJson = () => {
+    const json = serializeSceneJson(scene);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName =
+      (scene.projectName || 'focus-3d-project').replace(/[^\w\s-]/g, '').trim() ||
+      'focus-3d-project';
+    a.download = `${safeName}.v2.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setIsDirty(false);
+  };
+
+  return (
+    <div className="studio-shell">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: 'none' }}
+        onChange={handleImportJson}
+      />
+      <input
+        ref={assetInputRef}
+        type="file"
+        accept=".glb,.gltf,.png,.jpg,.jpeg,.webp"
+        style={{ display: 'none' }}
+        onChange={handleImportAsset}
+      />
+
+      <header className="studio-header">
+        <div className="header-left">
+          <div className="brand">
+            <Layers size={18} color="#2563eb" />
+            <span>Focus 3D</span>
+            <span className="badge">V2</span>
+          </div>
+          <nav className="mode-tabs" aria-label="Workspace Mode">
+            <button
+              type="button"
+              className={`mode-tab ${mode === 'projects' ? 'is-active' : ''}`}
+              onClick={() => setMode('projects')}
+            >
+              <FolderOpen size={14} />
+              <span>Projects</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-tab ${mode === 'editor' ? 'is-active' : ''}`}
+              onClick={() => setMode('editor')}
+            >
+              <Box size={14} />
+              <span>3D Editor</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-tab ${mode === 'plan2d' ? 'is-active' : ''}`}
+              onClick={() => setMode('plan2d')}
+            >
+              <Ruler size={14} />
+              <span>2D Plan</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-tab ${mode === 'export' ? 'is-active' : ''}`}
+              onClick={() => setMode('export')}
+            >
+              <Download size={14} />
+              <span>Export</span>
+            </button>
+          </nav>
+        </div>
+
+        <div className="header-center">
+          <input
+            className="project-title-input"
+            value={scene.projectName}
+            onChange={(e) => {
+              const name = e.target.value;
+              commitScene((prev) => ({ ...prev, projectName: name }));
+            }}
+            aria-label="Project Name"
+          />
+          <div className="header-meta">
+            {scene.floor.width}m × {scene.floor.depth}m · {scene.objects.length} objects
+          </div>
+        </div>
+
+        <div className="header-actions">
+          <button
+            type="button"
+            className="header-btn"
+            onClick={() => void handleSaveProject()}
+            title="Save Project (Local Mock Store)"
+          >
+            <Save size={14} />
+            <span>Save</span>
+          </button>
+          <button
+            type="button"
+            className="header-btn"
+            onClick={() => fileInputRef.current?.click()}
+            title="Import JSON (supports v6)"
+          >
+            <Upload size={14} />
+            <span>Import JSON</span>
+          </button>
+          <button
+            type="button"
+            className="header-btn"
+            onClick={handleExportJson}
+            title="Export V2 JSON"
+          >
+            <Download size={14} />
+            <span>Export JSON</span>
+          </button>
+          <div className={`save-pill ${isDirty ? 'is-dirty' : ''}`}>
+            {isDirty
+              ? localDraftSavedAt
+                ? `Local draft (${new Date(localDraftSavedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}) · Cloud unsaved`
+                : 'Unsaved local changes · Cloud offline'
+              : 'Local synced · Cloud offline'}
+          </div>
+        </div>
+      </header>
+
+      {pendingRecovery && (
+        <div className="draft-banner" role="status">
+          <span>
+            พบฉบับร่างที่บันทึกไว้ในเครื่อง (
+            <strong>{pendingRecovery.scene.projectName}</strong> ·{' '}
+            {new Date(pendingRecovery.savedAt).toLocaleString('th-TH')})
+          </span>
+          <div className="draft-banner-actions">
+            <button
+              type="button"
+              className="draft-restore-btn"
+              onClick={() => {
+                setScene(pendingRecovery.scene);
+                setPast([]);
+                setFuture([]);
+                setSelectedIds(
+                  pendingRecovery.scene.objects[0]?.id
+                    ? [pendingRecovery.scene.objects[0].id]
+                    : [],
+                );
+                setIsDirty(true);
+                setLocalDraftSavedAt(pendingRecovery.savedAt);
+                setPendingRecovery(null);
+              }}
+            >
+              กู้คืนฉบับร่าง
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPendingRecovery(null);
+                void clearActiveDraft();
+              }}
+            >
+              ทิ้งฉบับร่าง
+            </button>
+          </div>
+        </div>
+      )}
+
+      {bannerError && (
+        <div className="error-banner" role="alert">
+          <span>{bannerError}</span>
+          <button type="button" onClick={() => setBannerError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {missingAssetIds.length > 0 && (
+        <div className="warning-banner" role="status">
+          <span>
+            <AlertTriangle size={14} style={{ verticalAlign: '-2px', marginRight: 6 }} />
+            พบ {missingAssetIds.length} asset ที่ยังไม่มีไฟล์ binary ในเครื่อง (แสดงเป็นกรอบสีส้ม)
+          </span>
+          <button type="button" onClick={() => assetInputRef.current?.click()}>
+            นำเข้าไฟล์ GLB/รูปภาพ
+          </button>
+        </div>
+      )}
+
+      {mode === 'editor' || mode === 'plan2d' ? (
+        <>
+          <EditorBreadcrumbs
+            projectName={scene.projectName}
+            modeLabel={mode === 'editor' ? '3D Editor' : '2D Plan'}
+            selectedName={selectedObject?.name ?? null}
+            leftOpen={leftOpen}
+            rightOpen={rightOpen}
+            onGoProjects={() => setMode('projects')}
+            onToggleLeft={() => setLeftOpen((o) => !o)}
+            onToggleRight={() => setRightOpen((o) => !o)}
+          />
+          <div
+            className="studio-body"
+            style={{
+              gridTemplateColumns: `${leftOpen ? '240px' : '0px'} 1fr ${rightOpen ? '272px' : '0px'}`,
+            }}
+          >
+            <aside className={`panel panel-left ${leftOpen ? '' : 'is-collapsed'}`}>
+            <div className="panel-section">
+              <div className="panel-title">Floor Size (m)</div>
+              <div className="floor-inputs">
+                <label className="axis-field">
+                  <span>WIDTH (M)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={0.5}
+                    value={scene.floor.width}
+                    onChange={(e) => updateFloorSize('width', e.target.value)}
+                  />
+                </label>
+                <label className="axis-field">
+                  <span>DEPTH (M)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={0.5}
+                    value={scene.floor.depth}
+                    onChange={(e) => updateFloorSize('depth', e.target.value)}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="panel-section">
+              <div className="panel-title">Add Object</div>
+              <div className="tool-grid">
+                <button type="button" className="tool-btn" onClick={() => addObject('box')}>
+                  <Box size={16} />
+                  <span>Box</span>
+                </button>
+                <button type="button" className="tool-btn" onClick={() => addObject('plane')}>
+                  <Square size={16} />
+                  <span>Panel</span>
+                </button>
+                <button type="button" className="tool-btn" onClick={() => addObject('cylinder')}>
+                  <Cylinder size={16} />
+                  <span>Pillar</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="panel-section">
+              <div className="panel-title">Booth Presets</div>
+              <div className="tool-grid">
+                <button type="button" className="tool-btn" onClick={() => addPreset('stage')}>
+                  <Layers size={16} />
+                  <span>Stage</span>
+                </button>
+                <button type="button" className="tool-btn" onClick={() => addPreset('stair')}>
+                  <Ruler size={16} />
+                  <span>Stair</span>
+                </button>
+                <button type="button" className="tool-btn" onClick={() => addPreset('counter')}>
+                  <Box size={16} />
+                  <span>Counter</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="panel-section">
+              <div className="panel-title">Media & 3D Assets ({scene.assets.length})</div>
+              <div className="asset-actions">
+                <button
+                  type="button"
+                  className="tool-btn"
+                  onClick={() => assetInputRef.current?.click()}
+                >
+                  <FileBox size={16} />
+                  <span>GLB</span>
+                </button>
+                <button
+                  type="button"
+                  className="tool-btn"
+                  onClick={() => assetInputRef.current?.click()}
+                >
+                  <ImageIcon size={16} />
+                  <span>Image</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="panel-section">
+              <div className="left-subtabs">
+                <button
+                  type="button"
+                  className={`left-subtab ${leftTab === 'objects' ? 'is-active' : ''}`}
+                  onClick={() => setLeftTab('objects')}
+                >
+                  Objects ({scene.objects.length})
+                </button>
+                <button
+                  type="button"
+                  className={`left-subtab ${leftTab === 'parts' ? 'is-active' : ''}`}
+                  onClick={() => setLeftTab('parts')}
+                >
+                  Parts
+                </button>
+              </div>
+
+              {leftTab === 'objects' ? (
+                <>
+                  {selectedIds.length > 1 && (
+                    <div className="panel-title">{selectedIds.length} selected</div>
+                  )}
+                  <ul className="object-list">
+                    {scene.objects.map((obj) => {
+                      const isSel = selectedIds.includes(obj.id);
+                      const isHidden = obj.visible === false;
+                      const isLocked = Boolean(obj.locked);
+                      return (
+                        <li key={obj.id} className={`object-row ${isSel ? 'is-selected' : ''}`}>
+                          <button
+                            type="button"
+                            className="object-item"
+                            onClick={(e) => setSelectedId(obj.id, e.shiftKey || e.metaKey || e.ctrlKey)}
+                            title="Click to select, Shift/Cmd+Click for multi-select"
+                          >
+                            <span className="swatch" style={{ backgroundColor: obj.color }} />
+                            <span className={`object-name ${isHidden ? 'is-hidden' : ''}`}>
+                              {obj.name}
+                              {obj.groupId ? ' •' : ''}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="row-icon-btn"
+                            onClick={() =>
+                              commitScene((prev) => ({
+                                ...prev,
+                                objects: toggleObjectFlag(prev.objects, obj.id, 'visible'),
+                              }))
+                            }
+                            title={isHidden ? 'Show object' : 'Hide object'}
+                          >
+                            {isHidden ? <EyeOff size={13} /> : <Eye size={13} />}
+                          </button>
+                          <button
+                            type="button"
+                            className={`row-icon-btn ${isLocked ? 'is-locked' : ''}`}
+                            onClick={() =>
+                              commitScene((prev) => ({
+                                ...prev,
+                                objects: toggleObjectFlag(prev.objects, obj.id, 'locked'),
+                              }))
+                            }
+                            title={isLocked ? 'Unlock object' : 'Lock object'}
+                          >
+                            {isLocked ? <Lock size={13} /> : <Unlock size={13} />}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              ) : (
+                <PartsPanel
+                  objects={scene.objects}
+                  groups={scene.groups}
+                  selectedIds={selectedIds}
+                  onSelect={(id) => setSelectedId(id, false)}
+                  onAutoAssignPartIds={() => {
+                    commitScene((prev) => ({
+                      ...prev,
+                      objects: prev.objects.map((obj, idx) =>
+                        obj.partId?.trim()
+                          ? obj
+                          : { ...obj, partId: `PART-${String(idx + 1).padStart(3, '0')}` },
+                      ),
+                    }));
+                  }}
+                />
+              )}
+            </div>
+          </aside>
+
+          <main className="viewport-area">
+            {mode === 'editor' ? (
+              <>
+                <div className="gizmo-toolbar" role="toolbar" aria-label="Transform Tools">
+                  <button
+                    type="button"
+                    className={`gizmo-btn ${gizmoMode === 'select' ? 'is-active' : ''}`}
+                    onClick={() => setGizmoMode('select')}
+                    title="Select (V)"
+                  >
+                    <MousePointer size={14} />
+                    <span>Select</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`gizmo-btn ${gizmoMode === 'translate' ? 'is-active' : ''}`}
+                    onClick={() => setGizmoMode('translate')}
+                    title="Move (W)"
+                  >
+                    <Move size={14} />
+                    <span>Move</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`gizmo-btn ${gizmoMode === 'rotate' ? 'is-active' : ''}`}
+                    onClick={() => setGizmoMode('rotate')}
+                    title="Rotate (E)"
+                  >
+                    <RotateCw size={14} />
+                    <span>Rotate</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`gizmo-btn ${gizmoMode === 'scale' ? 'is-active' : ''}`}
+                    onClick={() => setGizmoMode('scale')}
+                    title="Scale (R)"
+                  >
+                    <Maximize2 size={14} />
+                    <span>Scale</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`gizmo-btn ${snapEnabled ? 'is-active' : ''}`}
+                    onClick={() => setSnapEnabled((s) => !s)}
+                    title="Grid Snap 0.25m / 15°"
+                  >
+                    <Magnet size={14} />
+                    <span>Snap</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    onClick={handleDuplicateSelected}
+                    disabled={selectedIds.length === 0}
+                    title="Duplicate (Cmd/Ctrl+D)"
+                  >
+                    <Copy size={14} />
+                  </button>
+                  {selectedIds.length >= 2 && (
+                    <button
+                      type="button"
+                      className="gizmo-btn"
+                      onClick={() => commitScene((prev) => groupSelectedObjects(prev, selectedIds))}
+                      title="Group selected"
+                    >
+                      <Group size={14} />
+                    </button>
+                  )}
+                  {selectedObject?.groupId && (
+                    <button
+                      type="button"
+                      className="gizmo-btn"
+                      onClick={() => commitScene((prev) => ungroupSelectedObjects(prev, selectedIds))}
+                      title="Ungroup selected"
+                    >
+                      <Ungroup size={14} />
+                    </button>
+                  )}
+                  <span className="toolbar-sep" />
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    onClick={undo}
+                    disabled={past.length === 0}
+                    title="Undo (Cmd/Ctrl+Z)"
+                  >
+                    <Undo2 size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="gizmo-btn"
+                    onClick={redo}
+                    disabled={future.length === 0}
+                    title="Redo (Cmd/Ctrl+Shift+Z)"
+                  >
+                    <Redo2 size={14} />
+                  </button>
+                </div>
+
+                <Viewport3D
+                  floor={scene.floor}
+                  objects={scene.objects}
+                  selectedId={selectedId}
+                  gizmoMode={gizmoMode}
+                  snapEnabled={snapEnabled}
+                  assetStore={assetStoreRef.current}
+                  assetVersion={assetVersion}
+                  onSelect={setSelectedId}
+                  onTransformChange={(id, patch) => {
+                    commitScene((prev) => ({
+                      ...prev,
+                      objects: prev.objects.map((obj) =>
+                        obj.id === id && !obj.locked ? { ...obj, ...patch } : obj,
+                      ),
+                    }));
+                  }}
+                  onAssetError={(msg) => setBannerError(msg)}
+                />
+              </>
+            ) : (
+              <Plan2DView
+                floor={scene.floor}
+                objects={scene.objects}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+                onMoveObject={(id, x, z) => {
+                  commitScene((prev) => ({
+                    ...prev,
+                    objects: prev.objects.map((obj) =>
+                      obj.id === id ? { ...obj, position: { ...obj.position, x, z } } : obj,
+                    ),
+                  }));
+                }}
+              />
+            )}
+          </main>
+
+          <aside className={`panel panel-right ${rightOpen ? '' : 'is-collapsed'}`}>
+            {selectedObject ? (
+              <div className="panel-section">
+                <div className="panel-header-row">
+                  <div className="panel-title">Inspector</div>
+                  <button
+                    type="button"
+                    className="icon-danger-btn"
+                    onClick={deleteSelected}
+                    disabled={Boolean(selectedObject.locked)}
+                    title={selectedObject.locked ? 'Unlock to delete' : 'Delete selected object'}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+
+                {selectedObject.locked && (
+                  <div className="locked-notice">
+                    <Lock size={13} />
+                    <span>วัตถุนี้ถูกล็อกอยู่ (ปลดล็อกที่แถบซ้ายเพื่อแก้ไข)</span>
+                  </div>
+                )}
+
+                <label className="field">
+                  <span>Name</span>
+                  <input
+                    disabled={Boolean(selectedObject.locked)}
+                    value={selectedObject.name}
+                    onChange={(e) =>
+                      updateSelected((obj) => ({ ...obj, name: e.target.value }))
+                    }
+                  />
+                </label>
+
+                {selectedObject.kind !== 'model' && (
+                  <label className="field">
+                    <span>Color</span>
+                    <input
+                      type="color"
+                      value={selectedObject.color}
+                      onChange={(e) =>
+                        updateSelected((obj) => ({ ...obj, color: e.target.value }))
+                      }
+                    />
+                  </label>
+                )}
+
+                {selectedObject.assetRef && (
+                  <div className="field">
+                    <span>Asset Ref</span>
+                    <div className="asset-ref-badge">{selectedObject.assetRef}</div>
+                  </div>
+                )}
+
+                {(['position', 'scale', 'rotation'] as const).map((group) => (
+                  <div key={group} className="vec-group">
+                    <div className="vec-label">{group}</div>
+                    <div className="vec-inputs">
+                      {(['x', 'y', 'z'] as const).map((axis) => (
+                        <label key={axis} className="axis-field">
+                          <span>{axis.toUpperCase()}</span>
+                          <input
+                            type="number"
+                            disabled={Boolean(selectedObject.locked)}
+                            step={group === 'rotation' ? 5 : 0.1}
+                            value={selectedObject[group][axis]}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (Number.isNaN(val)) return;
+                              updateSelected((obj) => ({
+                                ...obj,
+                                [group]: { ...obj[group], [axis]: val },
+                              }));
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                <div className="spec-divider" />
+                <div className="panel-title">Production Spec</div>
+
+                <div className="floor-inputs" style={{ marginBottom: 10 }}>
+                  <label className="field" style={{ marginBottom: 0 }}>
+                    <span>Part ID</span>
+                    <input
+                      disabled={Boolean(selectedObject.locked)}
+                      placeholder="PART-001"
+                      value={selectedObject.partId ?? ''}
+                      onChange={(e) =>
+                        updateSelected((obj) => ({ ...obj, partId: e.target.value }))
+                      }
+                    />
+                  </label>
+                  <label className="field" style={{ marginBottom: 0 }}>
+                    <span>Qty</span>
+                    <input
+                      type="number"
+                      min={1}
+                      disabled={Boolean(selectedObject.locked)}
+                      value={selectedObject.qty ?? 1}
+                      onChange={(e) => {
+                        const qty = Math.max(1, Math.round(Number(e.target.value) || 1));
+                        updateSelected((obj) => ({ ...obj, qty }));
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <label className="field">
+                  <span>Material</span>
+                  <input
+                    disabled={Boolean(selectedObject.locked)}
+                    placeholder="เช่น ไม้อัดปิดลามิเนต, อะคริลิก"
+                    value={selectedObject.material ?? ''}
+                    onChange={(e) =>
+                      updateSelected((obj) => ({ ...obj, material: e.target.value }))
+                    }
+                  />
+                </label>
+
+                <label className="field">
+                  <span>Production Notes</span>
+                  <input
+                    disabled={Boolean(selectedObject.locked)}
+                    placeholder="หมายเหตุสำหรับฝ่ายผลิต"
+                    value={selectedObject.productionNotes ?? ''}
+                    onChange={(e) =>
+                      updateSelected((obj) => ({ ...obj, productionNotes: e.target.value }))
+                    }
+                  />
+                </label>
+              </div>
+            ) : (
+              <div className="empty-inspector">
+                <Plus size={18} />
+                <p>เลือกวัตถุในฉากหรือเพิ่มชิ้นส่วนใหม่จากแถบซ้าย</p>
+              </div>
+            )}
+          </aside>
+        </div>
+        </>
+      ) : mode === 'projects' ? (
+        <ProjectHome
+          storage={storageRef.current}
+          activeProjectId={scene.projectId}
+          onOpenScene={(loaded) => {
+            setScene(loaded);
+            setPast([]);
+            setFuture([]);
+            setSelectedId(loaded.objects[0]?.id ?? null);
+            setIsDirty(false);
+            setBannerError(null);
+            setMode('editor');
+          }}
+        />
+      ) : (
+        <div className="placeholder-view">
+          <div className="placeholder-card">
+            <h2>Export Image & Spec</h2>
+            <p>ส่งออกภาพความละเอียดสูง (PNG/PDF) และรายการผลิตสำหรับทีม (Phase 4)</p>
+            <button type="button" className="primary-btn" onClick={() => setMode('editor')}>
+              <Box size={15} />
+              <span>กลับไปที่ 3D Editor</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
