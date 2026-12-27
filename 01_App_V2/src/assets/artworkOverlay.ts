@@ -18,7 +18,8 @@ export function isLidObject(obj: SceneObject): boolean {
 }
 
 export function getDefaultSlotsForObject(obj: SceneObject): ArtworkSlotName[] {
-  if (obj.kind === 'model') return [];
+  if (obj.kind === 'model' || obj.kind === 'sphere' || obj.kind === 'torus') return [];
+  if (obj.partId?.startsWith('PROP-')) return [];
   if (isLidObject(obj)) return ['lid'];
   if (obj.kind === 'cylinder' || obj.kind === 'box') {
     return obj.artworks?.lid ? ['body', 'lid'] : ['body'];

@@ -31,7 +31,9 @@ import {
   RotateCw,
   Ruler,
   Save,
+  Sparkles,
   Square,
+  Sun,
   Trash2,
   Undo2,
   Ungroup,
@@ -43,6 +45,7 @@ import {
 import { ArtworkInspector } from './assets/ArtworkInspector';
 import { AssetStore, isImageAsset, isModelAsset } from './assets/assetStore';
 import { EditorBreadcrumbs } from './components/editor/EditorBreadcrumbs';
+import { LightingStudioPanel } from './components/editor/LightingStudioPanel';
 import { ShortcutModal } from './components/editor/ShortcutModal';
 import { UnsavedModal } from './components/editor/UnsavedModal';
 import { ProjectHome } from './components/home/ProjectHome';
@@ -72,7 +75,12 @@ import {
 } from './scene/objectOps';
 import {
   createPackagingObjects,
+  createPackagingProp,
+  createPackagingScenePreset,
+  LIGHTING_PRESETS,
   type PackagingPresetKind,
+  type PackagingPropKind,
+  type PackagingScenePresetKind,
 } from './scene/packagingPresets';
 import {
   clearActiveDraft,
@@ -81,7 +89,14 @@ import {
   type LocalDraftRecord,
 } from './storage/local/draftDb';
 import { LocalProjectStorageAdapter } from './storage/localProjectStore';
-import type { MaterialFinish, PrimitiveKind, SceneObject, SceneState } from './types/scene';
+import type {
+  AspectRatioPreset,
+  MaterialFinish,
+  PrimitiveKind,
+  SavedCameraView,
+  SceneObject,
+  SceneState,
+} from './types/scene';
 
 type WorkspaceMode = 'projects' | 'editor' | 'plan2d' | 'export';
 type BoothPreset = 'stage' | 'stair' | 'counter';
@@ -98,6 +113,8 @@ function createObject(kind: PrimitiveKind, index: number): SceneObject {
     box: 'Box',
     cylinder: 'Pillar',
     plane: 'Panel',
+    sphere: 'Sphere',
+    torus: 'Torus',
     model: '3D Model',
   };
   const y = kind === 'plane' ? 1.2 : kind === 'model' ? 0 : 0.5;
@@ -178,6 +195,7 @@ export function App() {
   const [artworkGuideVisible, setArtworkGuideVisible] = useState(true);
   const [guideOpacity, setGuideOpacity] = useState(0.4);
   const [forceGuideOverArtwork, setForceGuideOverArtwork] = useState(false);
+  const [lightingPanelOpen, setLightingPanelOpen] = useState(false);
   const [activeArtworkSlot, setActiveArtworkSlot] = useState<{
     objectId: string;
     slot: 'body' | 'lid';
@@ -528,6 +546,42 @@ export function App() {
     if (items[0]) {
       setSelectedId(items[0].id);
     }
+  };
+
+  const addPackagingProp = (prop: PackagingPropKind) => {
+    const item = createPackagingProp(prop, scene.objects.length + 1);
+    commitScene((prev) => ({
+      ...prev,
+      objects: [...prev.objects, item],
+    }), `Add prop ${item.name}`);
+    setSelectedId(item.id);
+  };
+
+  const applyPackagingScenePreset = (preset: PackagingScenePresetKind) => {
+    const items = createPackagingScenePreset(preset, scene.objects.length + 1);
+    commitScene((prev) => ({
+      ...prev,
+      objects: [...prev.objects, ...items],
+    }), `Apply scene preset ${preset}`);
+    if (items[0]) setSelectedId(items[0].id);
+  };
+
+  const saveCurrentCameraView = () => {
+    const pose = viewportRef.current?.getCameraPose();
+    if (!pose) return;
+    const count = (scene.cameraViews?.length ?? 0) + 1;
+    const nextView: SavedCameraView = {
+      id: `cam-${Date.now()}`,
+      name: `View ${count}`,
+      pos: pose.pos,
+      target: pose.target,
+      fov: scene.cameraFov ?? 45,
+    };
+    setScene((prev) => ({
+      ...prev,
+      cameraViews: [...(prev.cameraViews ?? []), nextView],
+    }));
+    setIsDirty(true);
   };
 
   const updateSelected = (updater: (obj: SceneObject) => SceneObject) => {
@@ -1097,6 +1151,155 @@ export function App() {
                   </button>
                 </div>
               )}
+              {isPackaging && (
+                <>
+                  <div className="panel-title" style={{ marginTop: 14 }}>
+                    Props &amp; Scene Presets
+                  </div>
+                  <div className="tool-grid" style={{ marginBottom: 8 }}>
+                    <button
+                      type="button"
+                      className="tool-btn"
+                      disabled={isReadOnly}
+                      onClick={() => addPackagingProp('pedestal')}
+                    >
+                      <Cylinder size={15} />
+                      <span>Pedestal</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tool-btn"
+                      disabled={isReadOnly}
+                      onClick={() => addPackagingProp('bubble')}
+                    >
+                      <Sparkles size={15} />
+                      <span>Bubble</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tool-btn"
+                      disabled={isReadOnly}
+                      onClick={() => addPackagingProp('ribbon')}
+                    >
+                      <RotateCw size={15} />
+                      <span>Ribbon</span>
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      disabled={isReadOnly}
+                      onClick={() => applyPackagingScenePreset('floating-product')}
+                    >
+                      + Floating
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      disabled={isReadOnly}
+                      onClick={() => applyPackagingScenePreset('clean-skincare')}
+                    >
+                      + Skincare
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      disabled={isReadOnly}
+                      onClick={() => applyPackagingScenePreset('ribbon-spotlight')}
+                    >
+                      + Ribbon
+                    </button>
+                  </div>
+
+                  <div className="panel-title" style={{ marginTop: 14 }}>
+                    Camera &amp; Frame
+                  </div>
+                  <div className="floor-inputs" style={{ marginBottom: 6 }}>
+                    <label className="axis-field">
+                      <span>FOV ({scene.cameraFov ?? 45}°)</span>
+                      <input
+                        type="range"
+                        min={25}
+                        max={75}
+                        step={1}
+                        value={scene.cameraFov ?? 45}
+                        onChange={(e) => {
+                          const nextFov = Number(e.target.value);
+                          setScene((prev) => ({ ...prev, cameraFov: nextFov }));
+                        }}
+                      />
+                    </label>
+                    <label className="axis-field">
+                      <span>FRAME</span>
+                      <select
+                        className="sort-select"
+                        style={{ padding: '4px 6px', fontSize: 11 }}
+                        value={scene.aspectRatio ?? 'free'}
+                        onChange={(e) =>
+                          setScene((prev) => ({
+                            ...prev,
+                            aspectRatio: e.target.value as AspectRatioPreset,
+                          }))
+                        }
+                      >
+                        <option value="free">Free</option>
+                        <option value="1:1">1:1</option>
+                        <option value="4:5">4:5</option>
+                        <option value="16:9">16:9</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      onClick={saveCurrentCameraView}
+                    >
+                      + Save View
+                    </button>
+                    {(scene.cameraViews ?? []).map((view) => (
+                      <span
+                        key={view.id}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                      >
+                        <button
+                          type="button"
+                          className="mini-action-btn"
+                          onClick={() => {
+                            if (view.fov) {
+                              setScene((prev) => ({ ...prev, cameraFov: view.fov }));
+                            }
+                            viewportRef.current?.setCameraPose({
+                              pos: view.pos,
+                              target: view.target,
+                            });
+                          }}
+                        >
+                          {view.name}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-danger-btn"
+                          style={{ padding: '2px 4px' }}
+                          title="Delete view"
+                          onClick={() => {
+                            setScene((prev) => ({
+                              ...prev,
+                              cameraViews: (prev.cameraViews ?? []).filter(
+                                (v) => v.id !== view.id,
+                              ),
+                            }));
+                            setIsDirty(true);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="panel-section">
@@ -1381,6 +1584,18 @@ export function App() {
                   )}
                   <button
                     type="button"
+                    className={`gizmo-btn ${lightingPanelOpen ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setLightingPanelOpen((o) => !o);
+                      setRightOpen(true);
+                    }}
+                    title="Lighting Studio"
+                  >
+                    <Sun size={14} />
+                    <span>Lights</span>
+                  </button>
+                  <button
+                    type="button"
                     className="gizmo-btn"
                     onClick={() => setCleanPreview(true)}
                     title="Clean Preview (Hide UI & Grid)"
@@ -1488,6 +1703,8 @@ export function App() {
                   guideOpacity={guideOpacity}
                   forceGuideOverArtwork={forceGuideOverArtwork}
                   cleanPreview={cleanPreview}
+                  cameraFov={scene.cameraFov ?? 45}
+                  lighting={scene.lighting}
                   focusRequest={focusRequest}
                   assetStore={assetStoreRef.current}
                   assetVersion={assetVersion}
@@ -1534,6 +1751,15 @@ export function App() {
                   }}
                   onAssetError={(msg) => setBannerError(msg)}
                 />
+                {!cleanPreview && scene.aspectRatio && scene.aspectRatio !== 'free' && (
+                  <div
+                    className="aspect-frame-overlay"
+                    data-ratio={scene.aspectRatio}
+                    aria-hidden="true"
+                  >
+                    <span className="aspect-frame-label">{scene.aspectRatio}</span>
+                  </div>
+                )}
               </>
             ) : (
               <Plan2DView
@@ -1555,6 +1781,25 @@ export function App() {
           </main>
 
           <aside className={`panel panel-right ${rightOpen ? '' : 'is-collapsed'}`}>
+            {lightingPanelOpen && (
+              <LightingStudioPanel
+                lighting={scene.lighting}
+                disabled={isReadOnly}
+                onChange={(next) => {
+                  setScene((prev) => ({ ...prev, lighting: next }));
+                  setIsDirty(true);
+                }}
+                onReset={() => {
+                  commitScene(
+                    (prev) => ({
+                      ...prev,
+                      lighting: { ...LIGHTING_PRESETS['soft-product'].spec },
+                    }),
+                    'Reset Lighting Studio',
+                  );
+                }}
+              />
+            )}
             {selectedObject ? (
               <div className="panel-section">
                 <div className="panel-header-row">

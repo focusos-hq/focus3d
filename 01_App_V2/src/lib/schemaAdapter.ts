@@ -90,6 +90,8 @@ function normalizeKind(raw?: string): PrimitiveKind {
   if (raw === 'model') return 'model';
   if (raw === 'cylinder' || raw === 'pillar') return 'cylinder';
   if (raw === 'plane' || raw === 'panel' || raw === 'backdrop') return 'plane';
+  if (raw === 'sphere') return 'sphere';
+  if (raw === 'torus') return 'torus';
   return 'box';
 }
 

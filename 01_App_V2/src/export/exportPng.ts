@@ -4,9 +4,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { addArtworkOverlaysAsync } from '../assets/artworkOverlay';
 import type { AssetStore } from '../assets/assetStore';
 import type { CameraPose } from '../components/Viewport3D';
-import type { SceneObject, SceneState } from '../types/scene';
+import type { AspectRatioPreset, SceneObject, SceneState } from '../types/scene';
 
-export type ExportResolution = 'hd' | '4k' | 'square';
+export type ExportResolution = 'hd' | '4k' | 'square' | '4:5' | '16:9';
 export type ExportBackground = 'studio' | 'white' | 'transparent';
 export type ExportCameraAngle = 'current' | 'iso' | 'front' | 'top' | 'side';
 export type RenderPreset = 'product-soft' | 'bright-clean' | 'warm' | 'booth-event';
@@ -77,6 +77,8 @@ export interface PngExportOptions {
   background: ExportBackground;
   cameraAngle: ExportCameraAngle;
   showGrid: boolean;
+  aspectRatio?: AspectRatioPreset;
+  cameraFov?: number;
   preset?: RenderPreset;
   quality?: RenderQuality;
   floorStyle?: RenderFloorStyle;
@@ -93,12 +95,18 @@ const RESOLUTION_MAP: Record<ExportResolution, { width: number; height: number }
   hd: { width: 1920, height: 1080 },
   '4k': { width: 3840, height: 2160 },
   square: { width: 2048, height: 2048 },
+  '4:5': { width: 1600, height: 2000 },
+  '16:9': { width: 2560, height: 1440 },
 };
 
 function createPrimitiveGeometry(kind: SceneObject['kind']): THREE.BufferGeometry {
   switch (kind) {
     case 'cylinder':
       return new THREE.CylinderGeometry(0.5, 0.5, 1, 48);
+    case 'sphere':
+      return new THREE.SphereGeometry(0.5, 36, 28);
+    case 'torus':
+      return new THREE.TorusGeometry(0.42, 0.08, 24, 56);
     case 'plane':
       return new THREE.BoxGeometry(1, 1, 0.06);
     case 'model':
@@ -155,7 +163,12 @@ export async function renderSceneToPngDataUrl(
     scene.background = null;
   }
 
-  const camera = new THREE.PerspectiveCamera(45, width / height, 0.001, 500);
+  const camera = new THREE.PerspectiveCamera(
+    options.cameraFov ?? sceneState.cameraFov ?? 45,
+    width / height,
+    0.001,
+    500,
+  );
   const isPackaging = sceneState.workspace === 'packaging';
 
   const renderer = new THREE.WebGLRenderer({
@@ -179,12 +192,23 @@ export async function renderSceneToPngDataUrl(
 
   const disposables: Array<{ dispose: () => void }> = [envTarget];
 
-  const ambient = new THREE.AmbientLight(0xffffff, options.fillLight ?? preset.fillLight);
+  const sceneLighting = sceneState.lighting;
+  const ambient = new THREE.AmbientLight(
+    0xffffff,
+    options.fillLight ?? sceneLighting?.ambientIntensity ?? preset.fillLight,
+  );
   scene.add(ambient);
 
-  const angleRad = THREE.MathUtils.degToRad(options.lightAngleDeg ?? preset.lightAngleDeg);
+  const angleRad = THREE.MathUtils.degToRad(
+    options.lightAngleDeg ?? sceneLighting?.key.angleDeg ?? preset.lightAngleDeg,
+  );
   const lightRadius = isPackaging ? 0.9 : 9.0;
-  const dirLight = new THREE.DirectionalLight(preset.keyColor, options.keyLight ?? preset.keyLight);
+  const dirLight = new THREE.DirectionalLight(
+    sceneLighting?.key.color ?? preset.keyColor,
+    sceneLighting && !sceneLighting.key.enabled
+      ? 0
+      : (options.keyLight ?? sceneLighting?.key.intensity ?? preset.keyLight),
+  );
   dirLight.position.set(
     Math.sin(angleRad) * lightRadius,
     isPackaging ? 1.15 : 11.0,
@@ -193,14 +217,41 @@ export async function renderSceneToPngDataUrl(
   dirLight.castShadow = true;
   const shadowMapSize = quality === 'high' ? 2048 : 1024;
   dirLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-  dirLight.shadow.radius = options.shadowSoftness ?? preset.shadowSoftness;
+  dirLight.shadow.radius =
+    options.shadowSoftness ?? sceneLighting?.shadowSoftness ?? preset.shadowSoftness;
   dirLight.shadow.bias = -0.0004;
   scene.add(dirLight);
 
+  if (sceneLighting?.fill.enabled) {
+    const fillRad = THREE.MathUtils.degToRad(sceneLighting.fill.angleDeg);
+    const fillDir = new THREE.DirectionalLight(sceneLighting.fill.color, sceneLighting.fill.intensity);
+    fillDir.position.set(
+      Math.sin(fillRad) * lightRadius,
+      sceneLighting.fill.elevation * (isPackaging ? 1 : 9),
+      Math.cos(fillRad) * lightRadius,
+    );
+    scene.add(fillDir);
+  }
+
   // Subtle rim light for clear PET & glossy edge separation
-  const rimLight = new THREE.DirectionalLight(0xeef2ff, 0.45);
-  rimLight.position.set(-dirLight.position.x, dirLight.position.y * 0.7, -dirLight.position.z);
-  scene.add(rimLight);
+  const rimEnabled = sceneLighting ? sceneLighting.rim.enabled : true;
+  if (rimEnabled) {
+    const rimLight = new THREE.DirectionalLight(
+      sceneLighting?.rim.color ?? '#eef2ff',
+      sceneLighting?.rim.intensity ?? 0.45,
+    );
+    if (sceneLighting) {
+      const rRad = THREE.MathUtils.degToRad(sceneLighting.rim.angleDeg);
+      rimLight.position.set(
+        Math.sin(rRad) * lightRadius,
+        sceneLighting.rim.elevation * (isPackaging ? 1 : 9),
+        Math.cos(rRad) * lightRadius,
+      );
+    } else {
+      rimLight.position.set(-dirLight.position.x, dirLight.position.y * 0.7, -dirLight.position.z);
+    }
+    scene.add(rimLight);
+  }
 
   const maxSpan = isPackaging
     ? Math.max(sceneState.floor.width, sceneState.floor.depth, 0.3)

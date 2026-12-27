@@ -5,7 +5,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { syncArtworkOverlays } from '../assets/artworkOverlay';
 import type { AssetStore } from '../assets/assetStore';
-import type { FloorSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene';
+import type { FloorSpec, LightingStudioSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene';
 
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
 export type CameraPreset = 'top' | 'front' | 'back' | 'left' | 'right' | 'iso';
@@ -23,6 +23,7 @@ export interface Viewport3DHandle {
   setPreset: (preset: CameraPreset) => void;
   toggleProjection: () => void;
   getCameraPose: () => CameraPose | null;
+  setCameraPose: (pose: CameraPose) => void;
   captureCleanPng: () => string | null;
 }
 
@@ -45,6 +46,8 @@ interface Viewport3DProps {
   guideOpacity?: number;
   forceGuideOverArtwork?: boolean;
   cleanPreview?: boolean;
+  cameraFov?: number;
+  lighting?: LightingStudioSpec;
   focusRequest: { targetId: string | 'all'; seq: number } | null;
   assetStore: AssetStore;
   assetVersion: number;
@@ -62,6 +65,10 @@ function createGeometry(kind: SceneObject['kind']): THREE.BufferGeometry {
   switch (kind) {
     case 'cylinder':
       return new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
+    case 'sphere':
+      return new THREE.SphereGeometry(0.5, 32, 24);
+    case 'torus':
+      return new THREE.TorusGeometry(0.42, 0.08, 20, 48);
     case 'plane':
       return new THREE.BoxGeometry(1, 1, 0.06);
     case 'model':
@@ -121,6 +128,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     guideOpacity = 0.4,
     forceGuideOverArtwork = false,
     cleanPreview = false,
+    cameraFov = 45,
+    lighting,
     focusRequest,
     assetStore,
     assetVersion,
@@ -147,6 +156,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const objectMapRef = useRef<Map<string, THREE.Object3D>>(new Map());
   const floorMeshRef = useRef<THREE.Mesh | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
+  const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
+  const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const rimLightRef = useRef<THREE.DirectionalLight | null>(null);
   const selectionBoxRef = useRef<THREE.BoxHelper | null>(null);
   const isGizmoDraggingRef = useRef(false);
   const pendingFocusIdRef = useRef<string | null>(null);
@@ -412,6 +425,19 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         target: [controls.target.x, controls.target.y, controls.target.z],
       };
     },
+    setCameraPose: (pose: CameraPose) => {
+      const cam = activeCameraRef.current;
+      const controls = controlsRef.current;
+      if (!cam || !controls) return;
+      cameraAnimRef.current = {
+        startPos: cam.position.clone(),
+        endPos: new THREE.Vector3(...pose.pos),
+        startTarget: controls.target.clone(),
+        endTarget: new THREE.Vector3(...pose.target),
+        startTime: performance.now(),
+        duration: 280,
+      };
+    },
     captureCleanPng: () => {
       const renderer = rendererRef.current;
       const scene = sceneRef.current;
@@ -525,12 +551,24 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
     const ambient = new THREE.AmbientLight(0xffffff, 0.85);
     scene.add(ambient);
+    ambientLightRef.current = ambient;
 
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.05);
     dirLight.position.set(6, 10, 7);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(2048, 2048);
     scene.add(dirLight);
+    keyLightRef.current = dirLight;
+
+    const fillLight = new THREE.DirectionalLight(0xf1f5f9, 0.4);
+    fillLight.position.set(-5, 6, -4);
+    scene.add(fillLight);
+    fillLightRef.current = fillLight;
+
+    const rimLight = new THREE.DirectionalLight(0xe0e7ff, 0.35);
+    rimLight.position.set(-4, 7, -6);
+    scene.add(rimLight);
+    rimLightRef.current = rimLight;
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -910,6 +948,57 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       floorMeshRef.current.visible = floorVisible && !cleanPreview;
     }
   }, [gridVisible, floorVisible, cleanPreview, workspace, floor.width, floor.depth]);
+
+  useEffect(() => {
+    const cam = perspCameraRef.current;
+    if (!cam) return;
+    cam.fov = cameraFov;
+    cam.updateProjectionMatrix();
+  }, [cameraFov]);
+
+  useEffect(() => {
+    const ambient = ambientLightRef.current;
+    const key = keyLightRef.current;
+    const fill = fillLightRef.current;
+    const rim = rimLightRef.current;
+    if (!ambient || !key || !fill || !rim) return;
+
+    const isPackaging = workspace === 'packaging';
+    const radius = isPackaging ? 0.9 : 9.0;
+
+    if (!lighting) {
+      ambient.intensity = 0.85;
+      key.visible = true;
+      key.color.set('#ffffff');
+      key.intensity = 1.05;
+      key.position.set(isPackaging ? 0.6 : 6, isPackaging ? 1.0 : 10, isPackaging ? 0.7 : 7);
+      fill.visible = true;
+      fill.intensity = 0.35;
+      rim.visible = true;
+      rim.intensity = 0.3;
+      return;
+    }
+
+    ambient.intensity = lighting.ambientIntensity;
+    key.visible = lighting.key.enabled;
+    key.color.set(lighting.key.color);
+    key.intensity = lighting.key.intensity;
+    const kRad = THREE.MathUtils.degToRad(lighting.key.angleDeg);
+    key.position.set(Math.sin(kRad) * radius, lighting.key.elevation * (isPackaging ? 1 : 9), Math.cos(kRad) * radius);
+    key.shadow.radius = lighting.shadowSoftness;
+
+    fill.visible = lighting.fill.enabled;
+    fill.color.set(lighting.fill.color);
+    fill.intensity = lighting.fill.intensity;
+    const fRad = THREE.MathUtils.degToRad(lighting.fill.angleDeg);
+    fill.position.set(Math.sin(fRad) * radius, lighting.fill.elevation * (isPackaging ? 1 : 9), Math.cos(fRad) * radius);
+
+    rim.visible = lighting.rim.enabled;
+    rim.color.set(lighting.rim.color);
+    rim.intensity = lighting.rim.intensity;
+    const rRad = THREE.MathUtils.degToRad(lighting.rim.angleDeg);
+    rim.position.set(Math.sin(rRad) * radius, lighting.rim.elevation * (isPackaging ? 1 : 9), Math.cos(rRad) * radius);
+  }, [lighting, workspace]);
 
   useEffect(() => {
     if (!focusRequest) return;

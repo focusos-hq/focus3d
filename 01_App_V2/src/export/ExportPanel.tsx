@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   Camera,
   Download,
   FileSpreadsheet,
@@ -11,6 +12,10 @@ import {
 import type { AssetStore } from '../assets/assetStore';
 import type { CameraPose } from '../components/Viewport3D';
 import { deriveProductionParts } from '../parts/partsHelper';
+import {
+  exportSceneToBlenderGlb,
+  inspectBlenderExportReadiness,
+} from './exportGlb';
 import {
   RENDER_PRESETS,
   renderSceneToPngDataUrl,
@@ -59,7 +64,14 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
   const [rendering, setRendering] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingGlb, setExportingGlb] = useState(false);
+  const [blenderNote, setBlenderNote] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+
+  const blenderReadiness = useMemo(
+    () => inspectBlenderExportReadiness(scene, assetStore),
+    [scene, assetStore],
+  );
 
   const applyPreset = (nextPreset: RenderPreset) => {
     const cfg = RENDER_PRESETS[nextPreset];
@@ -157,6 +169,22 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
     }
   };
 
+  const handleExportBlenderGlb = async () => {
+    setExportingGlb(true);
+    setExportError(null);
+    setBlenderNote(null);
+    try {
+      const report = await exportSceneToBlenderGlb(scene, assetStore);
+      setBlenderNote(
+        `ส่งออก ${report.exportedObjects} ชิ้นเป็น .glb แล้ว — เปิดใน Blender: File > Import > glTF 2.0 (.glb)`,
+      );
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'ส่งออก GLB ไม่สำเร็จ');
+    } finally {
+      setExportingGlb(false);
+    }
+  };
+
   return (
     <div className="export-layout">
       <aside className="panel panel-left">
@@ -205,9 +233,11 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
                 value={resolution}
                 onChange={(e) => setResolution(e.target.value as ExportResolution)}
               >
-                <option value="4k">4K UHD</option>
-                <option value="hd">Full HD</option>
-                <option value="square">Square 2K</option>
+                <option value="4k">4K UHD (16:9)</option>
+                <option value="hd">Full HD (16:9)</option>
+                <option value="16:9">QHD (16:9)</option>
+                <option value="square">Square (1:1)</option>
+                <option value="4:5">Portrait (4:5)</option>
               </select>
             </label>
           </div>
@@ -409,6 +439,41 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
               <span>ดาวน์โหลด Parts CSV</span>
             </button>
           </div>
+        </div>
+
+        <div className="spec-divider" />
+
+        <div className="panel-section">
+          <div className="panel-header-row" style={{ marginBottom: 8 }}>
+            <div className="panel-title">Blender Handoff (.GLB)</div>
+            <span className="workspace-pill">V2-052</span>
+          </div>
+
+          {blenderReadiness.missingAssets.length > 0 && (
+            <div className="parts-warning" style={{ marginBottom: 8 }}>
+              <AlertTriangle size={13} />
+              <span>
+                พบ {blenderReadiness.missingAssets.length} asset ที่ยังไม่มีไฟล์ในเครื่อง (จะข้าม texture ที่หาย)
+              </span>
+            </div>
+          )}
+
+          {blenderNote && (
+            <div className="save-pill" style={{ whiteSpace: 'normal', marginBottom: 8 }}>
+              {blenderNote}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="header-btn"
+            style={{ width: '100%', justifyContent: 'center' }}
+            onClick={() => void handleExportBlenderGlb()}
+            disabled={exportingGlb}
+          >
+            <Box size={14} />
+            <span>{exportingGlb ? 'กำลังสร้าง .glb...' : 'Export for Blender (.glb)'}</span>
+          </button>
         </div>
       </aside>
 
