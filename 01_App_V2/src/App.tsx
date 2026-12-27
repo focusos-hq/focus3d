@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -52,15 +52,21 @@ import { ProjectHome } from './components/home/ProjectHome';
 import { GoogleAuthAdapter } from './storage/google/googleAuth';
 import { GoogleDriveStorageAdapter, RevisionConflict } from './storage/google/googleDriveAdapter';
 import type { ProjectSummary } from './types/contracts';
-import { Plan2DView } from './components/Plan2DView';
-import {
-  Viewport3D,
-  type CameraPose,
-  type CameraPreset,
-  type GizmoMode,
-  type Viewport3DHandle,
+import type {
+  CameraPose,
+  CameraPreset,
+  GizmoMode,
+  Viewport3DHandle,
 } from './components/Viewport3D';
-import { ExportPanel } from './export/ExportPanel';
+const Viewport3D = lazy(() =>
+  import('./components/Viewport3D').then((m) => ({ default: m.Viewport3D })),
+);
+const Plan2DView = lazy(() =>
+  import('./components/Plan2DView').then((m) => ({ default: m.Plan2DView })),
+);
+const ExportPanel = lazy(() =>
+  import('./export/ExportPanel').then((m) => ({ default: m.ExportPanel })),
+);
 import { SAMPLE_BOOTH_FIXTURE } from './fixtures/sampleBooth';
 import { parseSceneJson, serializeSceneJson } from './lib/schemaAdapter';
 import { PartsPanel } from './parts/PartsPanel';
@@ -99,6 +105,7 @@ import type {
 } from './types/scene';
 
 type WorkspaceMode = 'projects' | 'editor' | 'plan2d' | 'export';
+type PackagingStage = 'modeling' | 'texturing' | 'lighting' | 'render';
 type BoothPreset = 'stage' | 'stair' | 'counter';
 
 interface HistoryEntry {
@@ -196,6 +203,7 @@ export function App() {
   const [guideOpacity, setGuideOpacity] = useState(0.4);
   const [forceGuideOverArtwork, setForceGuideOverArtwork] = useState(false);
   const [lightingPanelOpen, setLightingPanelOpen] = useState(false);
+  const [packagingStage, setPackagingStage] = useState<PackagingStage>('modeling');
   const [activeArtworkSlot, setActiveArtworkSlot] = useState<{
     objectId: string;
     slot: 'body' | 'lid';
@@ -801,7 +809,10 @@ export function App() {
         }}
       />
 
-      <div className="studio-window">
+      <div
+        className="studio-window"
+        data-stage={isPackaging ? (mode === 'export' ? 'render' : packagingStage) : mode}
+      >
         {!cleanPreview && (
           <aside className="studio-rail" aria-label="Primary Navigation">
             <button
@@ -895,6 +906,44 @@ export function App() {
                 </span>
               </div>
             </div>
+
+            {isPackaging && (mode === 'editor' || mode === 'export') && (
+              <nav className="stage-switcher" aria-label="Packaging Workflow">
+                {(
+                  [
+                    { id: 'modeling', label: 'Modeling', icon: <Box size={13} /> },
+                    { id: 'texturing', label: 'Texturing', icon: <ImageIcon size={13} /> },
+                    { id: 'lighting', label: 'Lighting', icon: <Sun size={13} /> },
+                    { id: 'render', label: 'Render', icon: <Sparkles size={13} /> },
+                  ] as const
+                ).map((item) => {
+                  const active =
+                    item.id === 'render'
+                      ? mode === 'export'
+                      : mode === 'editor' && packagingStage === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`stage-pill ${active ? 'is-active' : ''}`}
+                      data-stage-btn={item.id}
+                      onClick={() => {
+                        if (item.id === 'render') {
+                          setPackagingStage('render');
+                          navigateMode('export');
+                        } else {
+                          setPackagingStage(item.id);
+                          if (mode !== 'editor') navigateMode('editor');
+                        }
+                      }}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
 
             <div className="header-actions">
               <div className={`save-pill ${isDirty ? 'is-dirty' : ''}`}>
@@ -1689,8 +1738,9 @@ export function App() {
                   </div>
                 )}
 
-                <Viewport3D
-                  ref={viewportRef}
+                <Suspense fallback={<div className="home-empty">กำลังโหลดสตูดิโอ 3D...</div>}>
+                  <Viewport3D
+                    ref={viewportRef}
                   workspace={scene.workspace}
                   floor={scene.floor}
                   objects={scene.objects}
@@ -1760,9 +1810,11 @@ export function App() {
                     <span className="aspect-frame-label">{scene.aspectRatio}</span>
                   </div>
                 )}
+                </Suspense>
               </>
             ) : (
-              <Plan2DView
+              <Suspense fallback={<div className="home-empty">กำลังโหลดแปลน 2D...</div>}>
+                <Plan2DView
                 floor={scene.floor}
                 objects={scene.objects}
                 selectedId={selectedId}
@@ -1777,11 +1829,12 @@ export function App() {
                   }));
                 }}
               />
+              </Suspense>
             )}
           </main>
 
           <aside className={`panel panel-right ${rightOpen ? '' : 'is-collapsed'}`}>
-            {lightingPanelOpen && (
+            {(lightingPanelOpen || (isPackaging && packagingStage === 'lighting')) && (
               <LightingStudioPanel
                 lighting={scene.lighting}
                 disabled={isReadOnly}
@@ -2209,11 +2262,13 @@ export function App() {
         />
         </div>
       ) : (
-        <ExportPanel
-          scene={scene}
-          assetStore={assetStoreRef.current}
-          currentCameraPose={exportCameraPose}
-        />
+        <Suspense fallback={<div className="home-empty">กำลังโหลด Render Studio...</div>}>
+          <ExportPanel
+            scene={scene}
+            assetStore={assetStoreRef.current}
+            currentCameraPose={exportCameraPose}
+          />
+        </Suspense>
       )}
         </div>
       </div>

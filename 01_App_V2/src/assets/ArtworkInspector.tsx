@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { AlertTriangle, Eye, Image as ImageIcon, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { AssetStore } from './assetStore';
-import { getSlotDimensionsMm } from './artworkOverlay';
+import { getSlotDimensionsMm } from './artworkMath';
 import type { ArtworkFitMode, ArtworkSlotSpec, SceneObject } from '../types/scene';
 
 interface ArtworkInspectorProps {

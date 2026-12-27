@@ -2104,3 +2104,101 @@ select:focus-visible {
   padding: 2px 7px;
   border-radius: 999px;
 }
+
+/* ==========================================================================
+   V2-056..061: 4-Mode Packaging Switcher & Glass-Inspired Capsule UI
+   ========================================================================== */
+
+.studio-window {
+  --mode-accent: #6353f1;
+}
+
+.studio-window[data-stage='modeling'] {
+  --mode-accent: #345ce8;
+}
+
+.studio-window[data-stage='texturing'] {
+  --mode-accent: #7451e8;
+}
+
+.studio-window[data-stage='lighting'] {
+  --mode-accent: #d97706;
+}
+
+.studio-window[data-stage='render'] {
+  --mode-accent: #087f85;
+}
+
+.stage-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+.stage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+
+.stage-pill:hover {
+  color: #111827;
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.stage-pill.is-active {
+  background: var(--mode-accent);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 4px 12px rgba(15, 23, 42, 0.16);
+}
+
+/* Glass-capsule top highlight on floating toolbars & primary pills */
+.gizmo-toolbar,
+.viewport-nav-bar,
+.header-btn {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 6px 20px rgba(15, 23, 42, 0.07);
+}
+
+.gizmo-btn.is-active,
+.rail-nav-btn.is-active .rail-nav-icon,
+.header-btn.is-primary {
+  background: var(--mode-accent);
+  border-color: var(--mode-accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 6px 16px rgba(15, 23, 42, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-pill,
+  .gizmo-btn,
+  .header-btn,
+  .project-card,
+  .rail-nav-icon,
+  .tool-btn {
+    transition: none !important;
+    transform: none !important;
+  }
+}
