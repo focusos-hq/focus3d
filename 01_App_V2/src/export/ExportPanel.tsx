@@ -13,6 +13,7 @@ import type { AssetStore } from '../assets/assetStore';
 import type { CameraPose } from '../components/Viewport3D';
 import { deriveProductionParts } from '../parts/partsHelper';
 import {
+  exportBlenderRenderPackage,
   exportSceneToBlenderGlb,
   inspectBlenderExportReadiness,
 } from './exportGlb';
@@ -59,6 +60,9 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
   const [shadowSoftness, setShadowSoftness] = useState(
     RENDER_PRESETS[defaultPreset].shadowSoftness,
   );
+  const [contrast, setContrast] = useState(1.0);
+  const [saturation, setSaturation] = useState(1.0);
+  const [warmth, setWarmth] = useState(0.0);
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [rendering, setRendering] = useState(false);
@@ -104,6 +108,9 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
       lightAngleDeg,
       shadowIntensity,
       shadowSoftness,
+      contrast,
+      saturation,
+      warmth,
       currentCameraPose,
     }),
     [
@@ -120,6 +127,9 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
       lightAngleDeg,
       shadowIntensity,
       shadowSoftness,
+      contrast,
+      saturation,
+      warmth,
       currentCameraPose,
     ],
   );
@@ -169,6 +179,36 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
     }
   };
 
+  const handleDownloadHybridRgba = async () => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const dataUrl = await renderSceneToPngDataUrl(
+        scene,
+        assetStore,
+        {
+          ...renderOptions,
+          background: 'transparent',
+          floorStyle: 'none',
+          showGrid: false,
+          quality: 'high',
+        },
+        1,
+      );
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      const safeName =
+        (scene.projectName || 'focus-3d-render').replace(/[^\w\s-]/g, '').trim() ||
+        'focus-3d-render';
+      a.download = `${safeName}-product-rgba-${resolution}.png`;
+      a.click();
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'ส่งออก Product RGBA ไม่สำเร็จ');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const handleExportBlenderGlb = async () => {
     setExportingGlb(true);
     setExportError(null);
@@ -180,6 +220,30 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
       );
     } catch (err) {
       setExportError(err instanceof Error ? err.message : 'ส่งออก GLB ไม่สำเร็จ');
+    } finally {
+      setExportingGlb(false);
+    }
+  };
+
+  const handleExportRenderPackage = async () => {
+    setExportingGlb(true);
+    setExportError(null);
+    setBlenderNote(null);
+    try {
+      const mapPreset =
+        preset === 'bright-clean'
+          ? 'bright_clean'
+          : preset === 'warm'
+            ? 'warm_premium'
+            : preset === 'booth-event'
+              ? 'rim_light'
+              : 'soft_product';
+      const report = await exportBlenderRenderPackage(scene, assetStore, mapPreset);
+      setBlenderNote(
+        `ส่งออก Render Package (${report.exportedObjects} ชิ้น: .glb + .py) แล้ว — เปิด Blender → Scripting → เปิดไฟล์ .py → กด Run ▶ → กด F12`,
+      );
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'ส่งออก Render Package ไม่สำเร็จ');
     } finally {
       setExportingGlb(false);
     }
@@ -361,6 +425,41 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
             </div>
           </label>
 
+          <label className="field">
+            <span>
+              Contrast ({contrast.toFixed(2)}) · Sat ({saturation.toFixed(2)}) · Warmth ({warmth > 0 ? '+' : ''}{Math.round(warmth * 100)})
+            </span>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+              <input
+                type="range"
+                min={0.8}
+                max={1.3}
+                step={0.05}
+                value={contrast}
+                aria-label="Contrast"
+                onChange={(e) => setContrast(Number(e.target.value))}
+              />
+              <input
+                type="range"
+                min={0.7}
+                max={1.4}
+                step={0.05}
+                value={saturation}
+                aria-label="Saturation"
+                onChange={(e) => setSaturation(Number(e.target.value))}
+              />
+              <input
+                type="range"
+                min={-0.5}
+                max={0.5}
+                step={0.05}
+                value={warmth}
+                aria-label="Warmth"
+                onChange={(e) => setWarmth(Number(e.target.value))}
+              />
+            </div>
+          </label>
+
           <label className="checkbox-field">
             <input
               type="checkbox"
@@ -384,6 +483,18 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
                   ? 'กำลังเรนเดอร์...'
                   : `Render & Download PNG (${resolution.toUpperCase()})`}
               </span>
+            </button>
+
+            <button
+              type="button"
+              className="header-btn"
+              style={{ justifyContent: 'center' }}
+              onClick={() => void handleDownloadHybridRgba()}
+              disabled={exporting}
+              title="ส่งออกเฉพาะตัวสินค้าพื้นใส (สำหรับ Hybrid Compositing)"
+            >
+              <Download size={14} />
+              <span>Product RGBA Pass (Hybrid)</span>
             </button>
 
             <button
@@ -464,16 +575,31 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
             </div>
           )}
 
-          <button
-            type="button"
-            className="header-btn"
-            style={{ width: '100%', justifyContent: 'center' }}
-            onClick={() => void handleExportBlenderGlb()}
-            disabled={exportingGlb}
-          >
-            <Box size={14} />
-            <span>{exportingGlb ? 'กำลังสร้าง .glb...' : 'Export for Blender (.glb)'}</span>
-          </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <button
+              type="button"
+              className="header-btn is-primary"
+              style={{ width: '100%', justifyContent: 'center' }}
+              onClick={() => void handleExportRenderPackage()}
+              disabled={exportingGlb}
+            >
+              <Sparkles size={14} />
+              <span>{exportingGlb ? 'กำลังสร้าง...' : 'Easy Render Package (.glb + .py)'}</span>
+            </button>
+            <button
+              type="button"
+              className="header-btn"
+              style={{ width: '100%', justifyContent: 'center' }}
+              onClick={() => void handleExportBlenderGlb()}
+              disabled={exportingGlb}
+            >
+              <Box size={14} />
+              <span>Export .glb Only</span>
+            </button>
+          </div>
+          <p className="home-subtitle" style={{ fontSize: 11, marginTop: 8, lineHeight: 1.45 }}>
+            1. กด Easy Render Package → 2. เปิด Blender (Scripting) → 3. เปิดไฟล์ .py แล้วกด Run ▶ และ F12
+          </p>
         </div>
       </aside>
 

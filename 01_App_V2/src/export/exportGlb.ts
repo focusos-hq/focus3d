@@ -219,3 +219,96 @@ export async function exportSceneToBlenderGlb(
 
   return report;
 }
+
+export async function exportBlenderRenderPackage(
+  sceneState: SceneState,
+  assetStore: AssetStore,
+  preset: 'soft_product' | 'bright_clean' | 'warm_premium' | 'rim_light' = 'soft_product',
+): Promise<BlenderExportReport> {
+  const report = await exportSceneToBlenderGlb(sceneState, assetStore);
+  const safeName =
+    (sceneState.projectName || 'focus-3d-blender').replace(/[^\w\s-]/g, '').trim() ||
+    'focus-3d-blender';
+  const glbFilename = `${safeName}-blender.glb`;
+
+  const autoScript = `"""
+Focus 3D Easy Render Auto-Setup (V2-055)
+1. Open Blender -> Scripting -> Open this .py file -> Run Script (Play button)
+2. Press F12 to render!
+"""
+import os
+import bpy
+import mathutils
+
+GLB_FILE = os.path.join(os.path.dirname(bpy.data.filepath) if bpy.data.filepath else os.path.expanduser("~/Downloads"), "${glbFilename}")
+PRESET = "${preset}"
+
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.object.delete(use_global=False)
+
+if os.path.exists(GLB_FILE):
+    bpy.ops.import_scene.gltf(filepath=GLB_FILE)
+else:
+    print("Please select GLB manually via File > Import > glTF 2.0:", GLB_FILE)
+
+# Upgrade clear PET materials automatically (no manual shader nodes needed)
+for mat in bpy.data.materials:
+    if not mat.use_nodes:
+        continue
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf and mat.blend_method in ("BLEND", "HASHED") and "artwork" not in mat.name.lower():
+        if "Transmission Weight" in bsdf.inputs:
+            bsdf.inputs["Transmission Weight"].default_value = 0.92
+        if "IOR" in bsdf.inputs:
+            bsdf.inputs["IOR"].default_value = 1.49
+        if "Roughness" in bsdf.inputs:
+            bsdf.inputs["Roughness"].default_value = 0.05
+        if "Alpha" in bsdf.inputs:
+            bsdf.inputs["Alpha"].default_value = 1.0
+
+# Curved studio floor
+bpy.ops.mesh.primitive_plane_add(size=1.4, location=(0, 0, 0))
+floor = bpy.context.active_object
+floor.name = "Studio_Floor"
+mat_f = bpy.data.materials.new("Studio_Floor_Mat")
+mat_f.use_nodes = True
+floor.data.materials.append(mat_f)
+
+# Key / Fill / Rim lights
+def add_light(name, energy, color, size, loc):
+    ld = bpy.data.lights.new(name=name, type="AREA")
+    ld.energy = energy
+    ld.color = color
+    ld.size = size
+    lo = bpy.data.objects.new(name, ld)
+    lo.location = loc
+    bpy.context.collection.objects.link(lo)
+    lo.rotation_euler = mathutils.Vector((-loc[0], -loc[1], 0.05 - loc[2])).to_track_quat("-Z", "Y").to_euler()
+
+add_light("Key_Light", 24.0, (1.0, 1.0, 1.0), 0.55, (0.45, -0.55, 0.65))
+add_light("Fill_Light", 10.0, (0.94, 0.96, 1.0), 0.8, (-0.6, -0.4, 0.45))
+add_light("Rim_Light", 14.0, (0.90, 0.93, 1.0), 0.35, (-0.35, 0.65, 0.55))
+
+bpy.ops.object.camera_add(location=(0.24, -0.28, 0.17))
+cam = bpy.context.active_object
+cam.rotation_euler = mathutils.Vector((-0.24, 0.28, 0.05 - 0.17)).to_track_quat("-Z", "Y").to_euler()
+cam.data.lens = 50
+bpy.context.scene.camera = cam
+
+bpy.context.scene.render.engine = "CYCLES"
+bpy.context.scene.cycles.samples = 128
+bpy.context.scene.render.resolution_x = 2048
+bpy.context.scene.render.resolution_y = 2048
+print("Focus 3D Easy Render setup complete! Press F12 to render.")
+`;
+
+  const blob = new Blob([autoScript], { type: 'text/x-python' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safeName}-blender-auto.py`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return report;
+}

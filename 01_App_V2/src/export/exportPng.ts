@@ -88,6 +88,9 @@ export interface PngExportOptions {
   lightAngleDeg?: number;
   shadowIntensity?: number;
   shadowSoftness?: number;
+  contrast?: number;
+  saturation?: number;
+  warmth?: number;
   currentCameraPose?: CameraPose | null;
 }
 
@@ -435,7 +438,29 @@ export async function renderSceneToPngDataUrl(
   camera.updateProjectionMatrix();
 
   renderer.render(scene, camera);
-  const dataUrl = renderer.domElement.toDataURL('image/png');
+
+  const contrast = options.contrast ?? 1;
+  const saturation = options.saturation ?? 1;
+  const warmth = options.warmth ?? 0;
+  let dataUrl: string;
+
+  if (contrast !== 1 || saturation !== 1 || warmth !== 0) {
+    const postCanvas = document.createElement('canvas');
+    postCanvas.width = width;
+    postCanvas.height = height;
+    const ctx = postCanvas.getContext('2d');
+    if (ctx) {
+      const sepiaPct = warmth > 0 ? Math.min(35, Math.round(warmth * 35)) : 0;
+      const hueDeg = warmth < 0 ? Math.round(warmth * 18) : 0;
+      ctx.filter = `contrast(${contrast}) saturate(${saturation}) sepia(${sepiaPct}%) hue-rotate(${hueDeg}deg)`;
+      ctx.drawImage(renderer.domElement, 0, 0);
+      dataUrl = postCanvas.toDataURL('image/png');
+    } else {
+      dataUrl = renderer.domElement.toDataURL('image/png');
+    }
+  } else {
+    dataUrl = renderer.domElement.toDataURL('image/png');
+  }
 
   for (const item of disposables) {
     item.dispose();
