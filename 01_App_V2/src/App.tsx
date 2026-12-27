@@ -52,6 +52,7 @@ import type { ProjectSummary } from './types/contracts';
 import { Plan2DView } from './components/Plan2DView';
 import {
   Viewport3D,
+  type CameraPose,
   type CameraPreset,
   type GizmoMode,
   type Viewport3DHandle,
@@ -192,6 +193,7 @@ export function App() {
   const viewportRef = useRef<Viewport3DHandle | null>(null);
   const preDragSceneRef = useRef<SceneState | null>(null);
   const preSlotDragSceneRef = useRef<SceneState | null>(null);
+  const [exportCameraPose, setExportCameraPose] = useState<CameraPose | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>(
     SAMPLE_BOOTH_FIXTURE.objects[0]?.id ? [SAMPLE_BOOTH_FIXTURE.objects[0].id] : [],
   );
@@ -330,6 +332,9 @@ export function App() {
       if (nextMode === 'projects' && isDirty) {
         setUnsavedModalOpen(true);
         return;
+      }
+      if (nextMode === 'export') {
+        setExportCameraPose(viewportRef.current?.getCameraPose() ?? null);
       }
       setMode(nextMode);
       setNavHistory((prev) => [...prev.slice(0, navIndex + 1), nextMode]);
@@ -1959,7 +1964,11 @@ export function App() {
         />
         </div>
       ) : (
-        <ExportPanel scene={scene} assetStore={assetStoreRef.current} />
+        <ExportPanel
+          scene={scene}
+          assetStore={assetStoreRef.current}
+          currentCameraPose={exportCameraPose}
+        />
       )}
         </div>
       </div>

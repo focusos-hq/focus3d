@@ -10,7 +10,7 @@ import type { FloorSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
 export type CameraPreset = 'top' | 'front' | 'back' | 'left' | 'right' | 'iso';
 
-interface CameraPose {
+export interface CameraPose {
   pos: [number, number, number];
   target: [number, number, number];
 }
@@ -22,6 +22,7 @@ export interface Viewport3DHandle {
   zoom: (factor: number) => void;
   setPreset: (preset: CameraPreset) => void;
   toggleProjection: () => void;
+  getCameraPose: () => CameraPose | null;
   captureCleanPng: () => string | null;
 }
 
@@ -401,6 +402,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       transform.camera = nextCam;
       controls.update();
       notifyCamState();
+    },
+    getCameraPose: () => {
+      const cam = activeCameraRef.current;
+      const controls = controlsRef.current;
+      if (!cam || !controls) return null;
+      return {
+        pos: [cam.position.x, cam.position.y, cam.position.z],
+        target: [controls.target.x, controls.target.y, controls.target.z],
+      };
     },
     captureCleanPng: () => {
       const renderer = rendererRef.current;

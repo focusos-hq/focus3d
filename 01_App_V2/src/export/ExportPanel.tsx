@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Camera, Download, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
 import type { AssetStore } from '../assets/assetStore';
+import type { CameraPose } from '../components/Viewport3D';
 import { deriveProductionParts } from '../parts/partsHelper';
 import {
+  RENDER_PRESETS,
   renderSceneToPngDataUrl,
   type ExportBackground,
   type ExportCameraAngle,
   type ExportResolution,
+  type RenderFloorStyle,
+  type RenderPreset,
+  type RenderQuality,
 } from './exportPng';
 import { downloadPartsCsv, exportProductionPdf } from './exportProduction';
 import type { SceneState } from '../types/scene';
@@ -14,40 +27,100 @@ import type { SceneState } from '../types/scene';
 interface ExportPanelProps {
   scene: SceneState;
   assetStore: AssetStore;
+  currentCameraPose?: CameraPose | null;
 }
 
-export function ExportPanel({ scene, assetStore }: ExportPanelProps) {
+export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPanelProps) {
+  const defaultPreset: RenderPreset =
+    scene.workspace === 'booth' ? 'booth-event' : 'product-soft';
+
+  const [preset, setPreset] = useState<RenderPreset>(defaultPreset);
+  const [quality, setQuality] = useState<RenderQuality>('high');
   const [resolution, setResolution] = useState<ExportResolution>('4k');
   const [background, setBackground] = useState<ExportBackground>('studio');
-  const [cameraAngle, setCameraAngle] = useState<ExportCameraAngle>('iso');
+  const [floorStyle, setFloorStyle] = useState<RenderFloorStyle>('shadow');
+  const [cameraAngle, setCameraAngle] = useState<ExportCameraAngle>(
+    currentCameraPose ? 'current' : 'iso',
+  );
   const [showGrid, setShowGrid] = useState(false);
-  const [keyLight, setKeyLight] = useState(1.1);
-  const [fillLight, setFillLight] = useState(0.85);
+
+  const [keyLight, setKeyLight] = useState(RENDER_PRESETS[defaultPreset].keyLight);
+  const [fillLight, setFillLight] = useState(RENDER_PRESETS[defaultPreset].fillLight);
+  const [exposure, setExposure] = useState(RENDER_PRESETS[defaultPreset].exposure);
+  const [lightAngleDeg, setLightAngleDeg] = useState(RENDER_PRESETS[defaultPreset].lightAngleDeg);
+  const [shadowIntensity, setShadowIntensity] = useState(
+    RENDER_PRESETS[defaultPreset].shadowIntensity,
+  );
+  const [shadowSoftness, setShadowSoftness] = useState(
+    RENDER_PRESETS[defaultPreset].shadowSoftness,
+  );
+
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [rendering, setRendering] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  const applyPreset = (nextPreset: RenderPreset) => {
+    const cfg = RENDER_PRESETS[nextPreset];
+    setPreset(nextPreset);
+    setKeyLight(cfg.keyLight);
+    setFillLight(cfg.fillLight);
+    setExposure(cfg.exposure);
+    setLightAngleDeg(cfg.lightAngleDeg);
+    setShadowIntensity(cfg.shadowIntensity);
+    setShadowSoftness(cfg.shadowSoftness);
+  };
+
   const incompleteCount = useMemo(
     () => deriveProductionParts(scene.objects, scene.groups).filter((p) => p.isIncomplete).length,
     [scene.objects, scene.groups],
   );
 
+  const renderOptions = useMemo(
+    () => ({
+      resolution,
+      background,
+      cameraAngle,
+      showGrid,
+      preset,
+      quality,
+      floorStyle: background === 'transparent' ? ('none' as const) : floorStyle,
+      keyLight,
+      fillLight,
+      exposure,
+      lightAngleDeg,
+      shadowIntensity,
+      shadowSoftness,
+      currentCameraPose,
+    }),
+    [
+      resolution,
+      background,
+      cameraAngle,
+      showGrid,
+      preset,
+      quality,
+      floorStyle,
+      keyLight,
+      fillLight,
+      exposure,
+      lightAngleDeg,
+      shadowIntensity,
+      shadowSoftness,
+      currentCameraPose,
+    ],
+  );
+
   const generatePreview = useCallback(async () => {
     setRendering(true);
     try {
-      const url = await renderSceneToPngDataUrl(
-        scene,
-        assetStore,
-        { resolution, background, cameraAngle, showGrid, keyLight, fillLight },
-        0.25,
-      );
+      const url = await renderSceneToPngDataUrl(scene, assetStore, renderOptions, 0.28);
       setPreviewUrl(url);
     } finally {
       setRendering(false);
     }
-  }, [scene, assetStore, resolution, background, cameraAngle, showGrid, keyLight, fillLight]);
+  }, [scene, assetStore, renderOptions]);
 
   useEffect(() => {
     void generatePreview();
@@ -57,18 +130,13 @@ export function ExportPanel({ scene, assetStore }: ExportPanelProps) {
     setExporting(true);
     setExportError(null);
     try {
-      const dataUrl = await renderSceneToPngDataUrl(
-        scene,
-        assetStore,
-        { resolution, background, cameraAngle, showGrid, keyLight, fillLight },
-        1,
-      );
+      const dataUrl = await renderSceneToPngDataUrl(scene, assetStore, renderOptions, 1);
       const a = document.createElement('a');
       a.href = dataUrl;
       const safeName =
         (scene.projectName || 'focus-3d-render').replace(/[^\w\s-]/g, '').trim() ||
         'focus-3d-render';
-      a.download = `${safeName}-${resolution}.png`;
+      a.download = `${safeName}-${quality}-${resolution}.png`;
       a.click();
     } catch (err) {
       setExportError(err instanceof Error ? err.message : 'ส่งออก PNG ไม่สำเร็จ');
@@ -93,20 +161,56 @@ export function ExportPanel({ scene, assetStore }: ExportPanelProps) {
     <div className="export-layout">
       <aside className="panel panel-left">
         <div className="panel-section">
-          <div className="panel-title">PNG Export Settings</div>
+          <div className="panel-header-row" style={{ marginBottom: 8 }}>
+            <div className="panel-title">
+              <Sparkles size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+              Render Studio
+            </div>
+            <span className="workspace-pill">PBR</span>
+          </div>
 
           <label className="field">
-            <span>Resolution</span>
+            <span>Lighting Preset</span>
             <select
               className="sort-select"
-              value={resolution}
-              onChange={(e) => setResolution(e.target.value as ExportResolution)}
+              value={preset}
+              onChange={(e) => applyPreset(e.target.value as RenderPreset)}
             >
-              <option value="4k">4K UHD (3840 × 2160)</option>
-              <option value="hd">Full HD (1920 × 1080)</option>
-              <option value="square">Square 2K (2048 × 2048)</option>
+              {Object.entries(RENDER_PRESETS).map(([key, cfg]) => (
+                <option key={key} value={key}>
+                  {cfg.label}
+                </option>
+              ))}
             </select>
           </label>
+
+          <div className="floor-inputs" style={{ marginBottom: 10 }}>
+            <label className="axis-field">
+              <span>QUALITY</span>
+              <select
+                className="sort-select"
+                style={{ padding: '6px 8px', fontSize: 12 }}
+                value={quality}
+                onChange={(e) => setQuality(e.target.value as RenderQuality)}
+              >
+                <option value="high">High (PBR)</option>
+                <option value="draft">Draft (Fast)</option>
+              </select>
+            </label>
+            <label className="axis-field">
+              <span>RESOLUTION</span>
+              <select
+                className="sort-select"
+                style={{ padding: '6px 8px', fontSize: 12 }}
+                value={resolution}
+                onChange={(e) => setResolution(e.target.value as ExportResolution)}
+              >
+                <option value="4k">4K UHD</option>
+                <option value="hd">Full HD</option>
+                <option value="square">Square 2K</option>
+              </select>
+            </label>
+          </div>
 
           <label className="field">
             <span>Camera Framing</span>
@@ -115,6 +219,7 @@ export function ExportPanel({ scene, assetStore }: ExportPanelProps) {
               value={cameraAngle}
               onChange={(e) => setCameraAngle(e.target.value as ExportCameraAngle)}
             >
+              {currentCameraPose && <option value="current">Current Camera View</option>}
               <option value="iso">Isometric (3/4 View)</option>
               <option value="front">Front View</option>
               <option value="side">Side View</option>
@@ -122,41 +227,108 @@ export function ExportPanel({ scene, assetStore }: ExportPanelProps) {
             </select>
           </label>
 
-          <label className="field">
-            <span>Background</span>
-            <select
-              className="sort-select"
-              value={background}
-              onChange={(e) => setBackground(e.target.value as ExportBackground)}
-            >
-              <option value="studio">Light Studio (#F1F5F9)</option>
-              <option value="white">Pure White (#FFFFFF)</option>
-              <option value="transparent">Transparent (Alpha)</option>
-            </select>
-          </label>
+          <div className="floor-inputs" style={{ marginBottom: 10 }}>
+            <label className="axis-field">
+              <span>BACKGROUND</span>
+              <select
+                className="sort-select"
+                style={{ padding: '6px 8px', fontSize: 12 }}
+                value={background}
+                onChange={(e) => setBackground(e.target.value as ExportBackground)}
+              >
+                <option value="studio">Studio</option>
+                <option value="white">Pure White</option>
+                <option value="transparent">Transparent</option>
+              </select>
+            </label>
+            <label className="axis-field">
+              <span>FLOOR</span>
+              <select
+                className="sort-select"
+                style={{ padding: '6px 8px', fontSize: 12 }}
+                disabled={background === 'transparent'}
+                value={background === 'transparent' ? 'none' : floorStyle}
+                onChange={(e) => setFloorStyle(e.target.value as RenderFloorStyle)}
+              >
+                <option value="shadow">Shadow Catcher</option>
+                <option value="solid">Matte Floor</option>
+                <option value="none">No Floor</option>
+              </select>
+            </label>
+          </div>
 
           <label className="field">
-            <span>Key Light ({keyLight.toFixed(2)})</span>
+            <span>Brightness / Exposure ({exposure.toFixed(2)})</span>
             <input
               type="range"
-              min={0.2}
-              max={2}
+              min={0.6}
+              max={1.6}
               step={0.05}
-              value={keyLight}
-              onChange={(e) => setKeyLight(Number(e.target.value))}
+              value={exposure}
+              onChange={(e) => setExposure(Number(e.target.value))}
             />
           </label>
 
           <label className="field">
-            <span>Fill Light ({fillLight.toFixed(2)})</span>
+            <span>Key Light ({keyLight.toFixed(2)}) · Fill ({fillLight.toFixed(2)})</span>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <input
+                type="range"
+                min={0.2}
+                max={2}
+                step={0.05}
+                value={keyLight}
+                aria-label="Key Light"
+                onChange={(e) => setKeyLight(Number(e.target.value))}
+              />
+              <input
+                type="range"
+                min={0.2}
+                max={1.5}
+                step={0.05}
+                value={fillLight}
+                aria-label="Fill Light"
+                onChange={(e) => setFillLight(Number(e.target.value))}
+              />
+            </div>
+          </label>
+
+          <label className="field">
+            <span>Light Direction ({lightAngleDeg}°)</span>
             <input
               type="range"
-              min={0.2}
-              max={1.5}
-              step={0.05}
-              value={fillLight}
-              onChange={(e) => setFillLight(Number(e.target.value))}
+              min={-180}
+              max={180}
+              step={5}
+              value={lightAngleDeg}
+              onChange={(e) => setLightAngleDeg(Number(e.target.value))}
             />
+          </label>
+
+          <label className="field">
+            <span>
+              Shadow Intensity ({Math.round(shadowIntensity * 100)}%) · Softness ({shadowSoftness})
+            </span>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <input
+                type="range"
+                min={0}
+                max={0.5}
+                step={0.02}
+                value={shadowIntensity}
+                aria-label="Shadow Intensity"
+                onChange={(e) => setShadowIntensity(Number(e.target.value))}
+              />
+              <input
+                type="range"
+                min={1}
+                max={8}
+                step={0.5}
+                value={shadowSoftness}
+                aria-label="Shadow Softness"
+                onChange={(e) => setShadowSoftness(Number(e.target.value))}
+              />
+            </div>
           </label>
 
           <label className="checkbox-field">
@@ -178,7 +350,9 @@ export function ExportPanel({ scene, assetStore }: ExportPanelProps) {
             >
               <Download size={15} />
               <span>
-                {exporting ? 'กำลังเรนเดอร์...' : `ดาวน์โหลด PNG (${resolution.toUpperCase()})`}
+                {exporting
+                  ? 'กำลังเรนเดอร์...'
+                  : `Render & Download PNG (${resolution.toUpperCase()})`}
               </span>
             </button>
 
@@ -242,14 +416,14 @@ export function ExportPanel({ scene, assetStore }: ExportPanelProps) {
         <div className="export-preview-header">
           <span>
             <Camera size={14} style={{ verticalAlign: '-2px', marginRight: 6 }} />
-            Clean Camera Preview (ไม่มีเส้นแกน/กรอบเลือก)
+            Render Studio Preview ({RENDER_PRESETS[preset].label} · {quality.toUpperCase()})
           </span>
           <span>{rendering ? 'Rendering preview...' : `${scene.objects.length} objects`}</span>
         </div>
 
         <div className={`export-preview-frame ${background === 'transparent' ? 'is-checker' : ''}`}>
           {previewUrl ? (
-            <img src={previewUrl} alt="High-res PNG export preview" />
+            <img src={previewUrl} alt="Render Studio PNG preview" />
           ) : (
             <div className="home-empty">กำลังสร้างพรีวิว...</div>
           )}
