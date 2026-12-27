@@ -146,8 +146,13 @@ function createGuideTexture(
 
 function applySlotTransformToTexture(tex: THREE.Texture, spec: ArtworkSlotSpec): void {
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.center.set(0.5, 0.5);
-  tex.offset.set(spec.offsetX ?? 0, spec.offsetY ?? 0);
+  const sx = THREE.MathUtils.clamp(spec.scaleX ?? 1, 0.1, 4);
+  const sy = THREE.MathUtils.clamp(spec.scaleY ?? 1, 0.1, 4);
+  tex.repeat.set(1 / sx, 1 / sy);
+  tex.offset.set(-(spec.offsetX ?? 0) / sx, -(spec.offsetY ?? 0) / sy);
   tex.rotation = THREE.MathUtils.degToRad(spec.rotationDeg ?? 0);
   tex.needsUpdate = true;
 }
@@ -207,6 +212,19 @@ function buildOverlayMesh(
     polygonOffsetFactor: -1,
     side: THREE.DoubleSide,
   });
+
+  // Clip UVs outside [0, 1] so scaled-down artwork has clean transparent margins
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `#include <map_fragment>
+      #ifdef USE_MAP
+        if (vMapUv.x < 0.0 || vMapUv.x > 1.0 || vMapUv.y < 0.0 || vMapUv.y > 1.0) {
+          discard;
+        }
+      #endif`,
+    );
+  };
 
   const overlay = new THREE.Mesh(geo, mat);
   overlay.name = `__artwork_${slot}`;
@@ -268,14 +286,44 @@ export function syncArtworkOverlays(
   textureLoader: THREE.TextureLoader,
   guideOptions: ArtworkGuideOptions = { showGuide: false },
 ): void {
-  const bodyKey = obj.artworks?.body ? JSON.stringify(obj.artworks.body) : '';
-  const lidKey = obj.artworks?.lid ? JSON.stringify(obj.artworks.lid) : '';
+  const bodyGeomKey = obj.artworks?.body
+    ? `${obj.artworks.body.assetRef}|${obj.artworks.body.heightRatio ?? 0.72}`
+    : '';
+  const lidGeomKey = obj.artworks?.lid
+    ? `${obj.artworks.lid.assetRef}|${obj.artworks.lid.heightRatio ?? 0.72}`
+    : '';
   const scaleKey = `${obj.scale.x}|${obj.scale.y}|${obj.scale.z}`;
   const guideOpacity = guideOptions.guideOpacity ?? 0.4;
   const guideKey = `${guideOptions.showGuide ? 1 : 0}|${guideOpacity}|${guideOptions.forceGuideOverArtwork ? 1 : 0}|${guideOptions.cleanPreview ? 1 : 0}`;
-  const combinedKey = `${obj.kind}|${obj.partId ?? ''}|${obj.name}|${scaleKey}|${bodyKey}|${lidKey}|${guideKey}`;
+  const structKey = `${obj.kind}|${obj.partId ?? ''}|${obj.name}|${scaleKey}|${bodyGeomKey}|${lidGeomKey}|${guideKey}`;
 
-  if (parent.userData.artworkKey === combinedKey) return;
+  // Fast-path in-place update when only UV transform / opacity / seam changed (no texture reload)
+  if (parent.userData.artworkStructKey === structKey) {
+    const slots: Array<[ArtworkSlotName, ArtworkSlotSpec | undefined]> = [
+      ['body', obj.artworks?.body],
+      ['lid', obj.artworks?.lid],
+    ];
+    for (const [slotName, spec] of slots) {
+      if (!spec?.assetRef) continue;
+      const existing = parent.children.find((c) => c.name === `__artwork_${slotName}`) as
+        | THREE.Mesh
+        | undefined;
+      if (!existing) continue;
+      const mat = existing.material as THREE.MeshStandardMaterial;
+      if (mat.map) {
+        applySlotTransformToTexture(mat.map, spec);
+      }
+      const nextOpacity = THREE.MathUtils.clamp(spec.opacity ?? 1, 0, 1);
+      mat.opacity = nextOpacity;
+      mat.depthWrite = nextOpacity >= 0.99;
+      mat.needsUpdate = true;
+      positionOverlayMesh(existing, slotName, obj.kind, spec);
+    }
+    return;
+  }
+
+  parent.userData.artworkStructKey = structKey;
+  const combinedKey = `${structKey}|${Date.now()}`;
   parent.userData.artworkKey = combinedKey;
 
   clearArtworkOverlays(parent);

@@ -39,6 +39,9 @@ export interface ArtworkSlotSpec {
   heightRatio?: number;
   offsetX?: number;
   offsetY?: number;
+  scaleX?: number;
+  scaleY?: number;
+  lockAspect?: boolean;
   rotationDeg?: number;
   seamDeg?: number;
   fitMode?: ArtworkFitMode;

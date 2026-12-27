@@ -1,5 +1,15 @@
 import { useRef, useState } from 'react';
-import { AlertTriangle, Eye, Image as ImageIcon, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Crosshair,
+  Eye,
+  Image as ImageIcon,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
 import type { AssetStore } from './assetStore';
 import { getSlotDimensionsMm } from './artworkMath';
 import type { ArtworkFitMode, ArtworkSlotSpec, SceneObject } from '../types/scene';
@@ -87,6 +97,63 @@ export function ArtworkInspector({
     await onAssignSlot(slot, file, newRatio);
   };
 
+  const applyLive = (slot: 'body' | 'lid', patch: Partial<ArtworkSlotSpec>) => {
+    if (onPreviewSlot) {
+      onPreviewSlot(slot, patch);
+    } else {
+      onUpdateSlot(slot, patch);
+    }
+  };
+
+  const startSurfaceDrag = (
+    e: React.PointerEvent,
+    slot: 'body' | 'lid',
+    spec: ArtworkSlotSpec,
+    mode: 'move' | 'scale',
+    padEl: HTMLElement | null,
+  ) => {
+    if (disabled || !padEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = padEl.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initOffX = spec.offsetX ?? 0;
+    const initOffY = spec.offsetY ?? 0;
+    const initScaleX = spec.scaleX ?? 1;
+    const initScaleY = spec.scaleY ?? 1;
+    const lockAspect = spec.lockAspect !== false;
+
+    onSlotDragStart?.();
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / Math.max(1, rect.width);
+      const dy = (ev.clientY - startY) / Math.max(1, rect.height);
+      if (mode === 'move') {
+        applyLive(slot, {
+          offsetX: Math.round((initOffX + dx) * 1000) / 1000,
+          offsetY: Math.round((initOffY - dy) * 1000) / 1000,
+        });
+      } else {
+        const delta = Math.abs(dx) >= Math.abs(dy) ? dx : -dy;
+        const nextX = Math.min(3, Math.max(0.15, Math.round((initScaleX + delta * 2) * 100) / 100));
+        const nextY = lockAspect
+          ? Math.min(3, Math.max(0.15, Math.round((initScaleY * (nextX / initScaleX)) * 100) / 100))
+          : Math.min(3, Math.max(0.15, Math.round((initScaleY - dy * 2) * 100) / 100));
+        applyLive(slot, { scaleX: nextX, scaleY: nextY });
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      onSlotDragEnd?.(mode === 'move' ? `Move ${slot} artwork` : `Scale ${slot} artwork`);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const renderSlot = (
     slot: 'body' | 'lid',
     title: string,
@@ -97,8 +164,19 @@ export function ArtworkInspector({
     const thumbUrl = spec?.assetRef ? assetStore.getObjectUrl(spec.assetRef) : undefined;
     const heightRatio = spec?.heightRatio ?? 0.72;
     const opacityPct = Math.round((spec?.opacity ?? 1) * 100);
+    const scaleX = spec?.scaleX ?? 1;
+    const scaleY = spec?.scaleY ?? 1;
+    const scalePct = Math.round(scaleX * 100);
+    const lockAspect = spec?.lockAspect !== false;
+    const offX = spec?.offsetX ?? 0;
+    const offY = spec?.offsetY ?? 0;
     const dims = getSlotDimensionsMm(object, slot, heightRatio);
     const isHighlighted = activeSlot === slot;
+    const isOutOfBounds =
+      hasImage &&
+      (Math.abs(offX) + scaleX * 0.5 > 0.51 || Math.abs(offY) + scaleY * 0.5 > 0.51);
+
+    const padRef = { current: null as HTMLDivElement | null };
 
     return (
       <div className={`artwork-slot-card ${isHighlighted ? 'is-active-slot' : ''}`}>
@@ -146,10 +224,11 @@ export function ArtworkInspector({
 
         <div className="artwork-dim-badge">{dims.label}</div>
 
+        {/* Label Area Bounds (separate from Artwork Transform) */}
         {slot === 'body' && (
           <div className="floor-inputs" style={{ marginTop: 6 }}>
             <label className="axis-field">
-              <span>HEIGHT (%)</span>
+              <span>LABEL H (%)</span>
               <input
                 type="number"
                 min={10}
@@ -180,16 +259,135 @@ export function ArtworkInspector({
 
         {hasImage && spec && (
           <>
+            {/* 2D Unfolded Surface Transform Pad */}
             {thumbUrl && (
-              <div className="artwork-thumb" style={{ marginTop: 6 }}>
-                <img
-                  src={thumbUrl}
-                  alt={`${title} thumbnail`}
-                  style={{ opacity: spec.opacity ?? 1 }}
-                />
+              <div
+                ref={(el) => {
+                  padRef.current = el;
+                }}
+                className={`aw-uv-pad ${slot === 'lid' ? 'is-circle' : ''}`}
+                title="ลากเพื่อขยับ AW หรือจับมุมเพื่อย่อ/ขยาย"
+              >
+                <div className="aw-uv-centerline" />
+                <div
+                  className="aw-uv-box"
+                  style={{
+                    width: `${scaleX * 100}%`,
+                    height: `${scaleY * 100}%`,
+                    left: `${50 + offX * 100}%`,
+                    top: `${50 - offY * 100}%`,
+                    transform: `translate(-50%, -50%) rotate(${spec.rotationDeg ?? 0}deg)`,
+                  }}
+                  onPointerDown={(e) => startSurfaceDrag(e, slot, spec, 'move', padRef.current)}
+                >
+                  <img
+                    src={thumbUrl}
+                    alt={`${title} transform preview`}
+                    draggable={false}
+                    style={{ opacity: spec.opacity ?? 1 }}
+                  />
+                  {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
+                    <span
+                      key={corner}
+                      className={`aw-uv-handle is-${corner}`}
+                      onPointerDown={(e) =>
+                        startSurfaceDrag(e, slot, spec, 'scale', padRef.current)
+                      }
+                    />
+                  ))}
+                </div>
               </div>
             )}
 
+            {isOutOfBounds && (
+              <div className="parts-warning" style={{ marginTop: 6 }}>
+                <AlertTriangle size={12} />
+                <span>รูปเลยขอบเขตฉลาก — ส่วนที่เกินจะถูกตัดออก</span>
+              </div>
+            )}
+
+            {/* Artwork Scale & Lock Aspect */}
+            <div className="opacity-control" style={{ marginTop: 8 }}>
+              <div className="opacity-header">
+                <span>SCALE ({scalePct}%)</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    type="button"
+                    className={`mini-action-btn ${lockAspect ? 'is-active' : ''}`}
+                    disabled={disabled}
+                    onClick={() => onUpdateSlot(slot, { lockAspect: !lockAspect })}
+                    title={lockAspect ? 'Aspect Ratio Locked' : 'Aspect Ratio Unlocked'}
+                  >
+                    {lockAspect ? <Lock size={10} /> : <Unlock size={10} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-action-btn"
+                    disabled={disabled}
+                    onClick={() => onUpdateSlot(slot, { offsetX: 0, offsetY: 0 })}
+                    title="Center AW"
+                  >
+                    <Crosshair size={10} />
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-action-btn"
+                    disabled={disabled}
+                    onClick={() =>
+                      onUpdateSlot(slot, {
+                        scaleX: 1,
+                        scaleY: 1,
+                        offsetX: 0,
+                        offsetY: 0,
+                        rotationDeg: 0,
+                      })
+                    }
+                    title="Reset AW Transform"
+                  >
+                    <RotateCcw size={10} />
+                  </button>
+                </div>
+              </div>
+              <div className="opacity-row">
+                <input
+                  type="range"
+                  min={20}
+                  max={250}
+                  step={5}
+                  disabled={disabled}
+                  value={scalePct}
+                  aria-label={`${title} Scale`}
+                  onPointerDown={() => onSlotDragStart?.()}
+                  onChange={(e) => {
+                    const next = Math.min(250, Math.max(20, Number(e.target.value))) / 100;
+                    applyLive(slot, {
+                      scaleX: next,
+                      scaleY: lockAspect ? next : scaleY,
+                    });
+                  }}
+                  onPointerUp={() => onSlotDragEnd?.(`Scale ${slot} artwork`)}
+                  onKeyUp={() => onSlotDragEnd?.(`Scale ${slot} artwork`)}
+                />
+                <input
+                  type="number"
+                  min={10}
+                  max={300}
+                  step={5}
+                  disabled={disabled}
+                  value={scalePct}
+                  className="opacity-num-input"
+                  aria-label={`${title} Scale %`}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const clamped = Number.isFinite(raw) ? Math.min(300, Math.max(10, raw)) : 100;
+                    const s = clamped / 100;
+                    onUpdateSlot(slot, { scaleX: s, scaleY: lockAspect ? s : scaleY });
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Opacity */}
             <div className="opacity-control" style={{ marginTop: 8 }}>
               <div className="opacity-header">
                 <span>OPACITY ({opacityPct}%)</span>
@@ -216,11 +414,7 @@ export function ArtworkInspector({
                   onPointerDown={() => onSlotDragStart?.()}
                   onChange={(e) => {
                     const next = Math.min(100, Math.max(0, Number(e.target.value))) / 100;
-                    if (onPreviewSlot) {
-                      onPreviewSlot(slot, { opacity: next });
-                    } else {
-                      onUpdateSlot(slot, { opacity: next });
-                    }
+                    applyLive(slot, { opacity: next });
                   }}
                   onPointerUp={() => onSlotDragEnd?.(`Change ${slot} opacity`)}
                   onKeyUp={() => onSlotDragEnd?.(`Change ${slot} opacity`)}
@@ -243,29 +437,36 @@ export function ArtworkInspector({
               </div>
             </div>
 
+            {/* Offset X / Y in mm */}
             <div className="floor-inputs" style={{ marginTop: 6 }}>
               <label className="axis-field">
-                <span>OFFSET X</span>
+                <span>OFFSET X (MM)</span>
                 <input
                   type="number"
-                  step={0.05}
+                  step={1}
                   disabled={disabled}
-                  value={spec.offsetX ?? 0}
-                  onChange={(e) =>
-                    onUpdateSlot(slot, { offsetX: Number(e.target.value) || 0 })
-                  }
+                  value={Math.round(offX * dims.widthMm * 10) / 10}
+                  onChange={(e) => {
+                    const mm = Number(e.target.value) || 0;
+                    onUpdateSlot(slot, {
+                      offsetX: dims.widthMm > 0 ? Math.round((mm / dims.widthMm) * 1000) / 1000 : 0,
+                    });
+                  }}
                 />
               </label>
               <label className="axis-field">
-                <span>OFFSET Y</span>
+                <span>OFFSET Y (MM)</span>
                 <input
                   type="number"
-                  step={0.05}
+                  step={1}
                   disabled={disabled}
-                  value={spec.offsetY ?? 0}
-                  onChange={(e) =>
-                    onUpdateSlot(slot, { offsetY: Number(e.target.value) || 0 })
-                  }
+                  value={Math.round(offY * dims.heightMm * 10) / 10}
+                  onChange={(e) => {
+                    const mm = Number(e.target.value) || 0;
+                    onUpdateSlot(slot, {
+                      offsetY: dims.heightMm > 0 ? Math.round((mm / dims.heightMm) * 1000) / 1000 : 0,
+                    });
+                  }}
                 />
               </label>
             </div>
