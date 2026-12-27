@@ -39,11 +39,15 @@ interface Viewport3DProps {
   gizmoMode: GizmoMode;
   snapEnabled: boolean;
   gridVisible?: boolean;
+  floorVisible?: boolean;
+  artworkGuideVisible?: boolean;
+  forceGuideOverArtwork?: boolean;
   cleanPreview?: boolean;
   focusRequest: { targetId: string | 'all'; seq: number } | null;
   assetStore: AssetStore;
   assetVersion: number;
   onSelect: (id: string | null, additive?: boolean) => void;
+  onArtworkSlotClick?: (id: string, slot: 'body' | 'lid') => void;
   onFocusObject?: (id: string) => void;
   onTransformChange: (id: string, patch: TransformPatch) => void;
   onTransformStart?: () => void;
@@ -110,11 +114,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     gizmoMode,
     snapEnabled,
     gridVisible = true,
+    floorVisible = true,
+    artworkGuideVisible = false,
+    forceGuideOverArtwork = false,
     cleanPreview = false,
     focusRequest,
     assetStore,
     assetVersion,
     onSelect,
+    onArtworkSlotClick,
     onFocusObject,
     onTransformChange,
     onTransformStart,
@@ -155,6 +163,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const onArtworkSlotClickRef = useRef(onArtworkSlotClick);
+  onArtworkSlotClickRef.current = onArtworkSlotClick;
   const onFocusRef = useRef(onFocusObject);
   onFocusRef.current = onFocusObject;
   const onTransformRef = useRef(onTransformChange);
@@ -401,8 +411,16 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       if (selectionBoxRef.current) selectionBoxRef.current.visible = false;
       if (gridRef.current) gridRef.current.visible = false;
       if (transformRef.current) transformRef.current.visible = false;
+      const hiddenGuides: THREE.Object3D[] = [];
+      scene.traverse((child) => {
+        if (child.userData?.isArtworkGuide && child.visible) {
+          child.visible = false;
+          hiddenGuides.push(child);
+        }
+      });
       renderer.render(scene, cam);
       const dataUrl = renderer.domElement.toDataURL('image/png');
+      for (const g of hiddenGuides) g.visible = true;
       if (selectionBoxRef.current) selectionBoxRef.current.visible = prevBoxVis;
       if (gridRef.current) gridRef.current.visible = prevGridVis;
       if (transformRef.current) transformRef.current.visible = prevTransformVis;
@@ -416,7 +434,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     if (!container) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#f1f5f9');
     sceneRef.current = scene;
 
     const width = container.clientWidth || 800;
@@ -431,7 +448,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     orthoCameraRef.current = ortho;
     activeCameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
@@ -524,7 +542,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       const roots = Array.from(objectMapRef.current.values()).filter((o) => o.visible);
       const hits = raycaster.intersectObjects(roots, true);
       if (hits.length > 0) {
-        onSelectRef.current(findObjectId(hits[0].object), e.shiftKey);
+        const hitId = findObjectId(hits[0].object);
+        onSelectRef.current(hitId, e.shiftKey);
+        const slot = hits[0].object.userData?.artworkSlot as 'body' | 'lid' | undefined;
+        if (hitId && slot && !e.shiftKey) {
+          onArtworkSlotClickRef.current?.(hitId, slot);
+        }
       } else if (!e.shiftKey) {
         onSelectRef.current(null, false);
       }
@@ -640,14 +663,24 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     }
 
     const floorGeo = new THREE.PlaneGeometry(floor.width, floor.depth);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: '#e2e8f0',
-      roughness: 0.9,
-      metalness: 0.02,
+    const floorMat = new THREE.ShadowMaterial({
+      color: 0x0f172a,
+      opacity: 0.08,
     });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.rotation.x = -Math.PI / 2;
     floorMesh.receiveShadow = true;
+
+    const borderGeo = new THREE.EdgesGeometry(floorGeo);
+    const borderMat = new THREE.LineBasicMaterial({
+      color: 0xcbd5e1,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const borderLines = new THREE.LineSegments(borderGeo, borderMat);
+    floorMesh.add(borderLines);
+    floorMesh.visible = floorVisible && !cleanPreview;
+
     scene.add(floorMesh);
     floorMeshRef.current = floorMesh;
 
@@ -658,8 +691,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const divisions = isPackaging
       ? Math.max(10, Math.round(gridSize / 0.01))
       : Math.round(gridSize * 2);
-    const grid = new THREE.GridHelper(gridSize, divisions, 0x94a3b8, 0xcbd5e1);
+    const grid = new THREE.GridHelper(gridSize, divisions, 0xd4dce8, 0xe8edf5);
+    const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
+    gridMats.forEach((m) => {
+      m.transparent = true;
+      m.opacity = 0.45;
+    });
     grid.position.y = isPackaging ? 0.0005 : 0.002;
+    grid.visible = gridVisible && !cleanPreview;
     scene.add(grid);
     gridRef.current = grid;
   }, [workspace, floor.width, floor.depth, floor.color]);
@@ -813,7 +852,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           mat.depthWrite = true;
         }
         mat.needsUpdate = true;
-        syncArtworkOverlays(obj3d, obj, assetStore, textureLoaderRef.current);
+        syncArtworkOverlays(obj3d, obj, assetStore, textureLoaderRef.current, {
+          showGuide: artworkGuideVisible,
+          forceGuideOverArtwork,
+          cleanPreview,
+        });
       }
     }
 
@@ -844,13 +887,16 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     } else {
       transform.detach();
     }
-  }, [objects, selectedId, gizmoMode, snapEnabled, cleanPreview, assetStore, assetVersion, workspace]);
+  }, [objects, selectedId, gizmoMode, snapEnabled, cleanPreview, artworkGuideVisible, forceGuideOverArtwork, assetStore, assetVersion, workspace]);
 
   useEffect(() => {
     if (gridRef.current) {
       gridRef.current.visible = gridVisible && !cleanPreview;
     }
-  }, [gridVisible, cleanPreview, workspace, floor.width, floor.depth]);
+    if (floorMeshRef.current) {
+      floorMeshRef.current.visible = floorVisible && !cleanPreview;
+    }
+  }, [gridVisible, floorVisible, cleanPreview, workspace, floor.width, floor.depth]);
 
   useEffect(() => {
     if (!focusRequest) return;

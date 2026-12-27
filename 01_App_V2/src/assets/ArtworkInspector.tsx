@@ -1,15 +1,20 @@
 import { useRef, useState } from 'react';
-import { AlertTriangle, Image as ImageIcon, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, Eye, Image as ImageIcon, RefreshCw, Trash2 } from 'lucide-react';
 import type { AssetStore } from './assetStore';
-import type { ArtworkFitMode, ArtworkSlotSpec } from '../types/scene';
+import { getSlotDimensionsMm } from './artworkOverlay';
+import type { ArtworkFitMode, ArtworkSlotSpec, SceneObject } from '../types/scene';
 
 interface ArtworkInspectorProps {
+  object: SceneObject;
   artworks?: {
     body?: ArtworkSlotSpec;
     lid?: ArtworkSlotSpec;
   };
   assetStore: AssetStore;
   disabled: boolean;
+  activeSlot?: 'body' | 'lid' | null;
+  forceGuideOverArtwork?: boolean;
+  onToggleForceGuide?: () => void;
   onAssignSlot: (
     slot: 'body' | 'lid',
     file: File,
@@ -37,9 +42,13 @@ function readImageAspectRatio(file: File): Promise<number> {
 }
 
 export function ArtworkInspector({
+  object,
   artworks,
   assetStore,
   disabled,
+  activeSlot,
+  forceGuideOverArtwork = false,
+  onToggleForceGuide,
   onAssignSlot,
   onUpdateSlot,
   onRemoveSlot,
@@ -74,10 +83,14 @@ export function ArtworkInspector({
     inputRef: React.RefObject<HTMLInputElement>,
   ) => {
     const spec = artworks?.[slot];
-    const thumbUrl = spec ? assetStore.getObjectUrl(spec.assetRef) : undefined;
+    const hasImage = Boolean(spec?.assetRef);
+    const thumbUrl = spec?.assetRef ? assetStore.getObjectUrl(spec.assetRef) : undefined;
+    const heightRatio = spec?.heightRatio ?? 0.72;
+    const dims = getSlotDimensionsMm(object, slot, heightRatio);
+    const isHighlighted = activeSlot === slot;
 
     return (
-      <div className="artwork-slot-card">
+      <div className={`artwork-slot-card ${isHighlighted ? 'is-active-slot' : ''}`}>
         <input
           ref={inputRef}
           type="file"
@@ -85,7 +98,7 @@ export function ArtworkInspector({
           style={{ display: 'none' }}
           onChange={(e) => void handleFilePick(slot, e)}
         />
-        <div className="panel-header-row" style={{ marginBottom: 6 }}>
+        <div className="panel-header-row" style={{ marginBottom: 4 }}>
           <span className="artwork-slot-title">{title}</span>
           <div style={{ display: 'flex', gap: 4 }}>
             <button
@@ -94,7 +107,7 @@ export function ArtworkInspector({
               disabled={disabled}
               onClick={() => inputRef.current?.click()}
             >
-              {spec ? (
+              {hasImage ? (
                 <>
                   <RefreshCw size={11} style={{ marginRight: 3, verticalAlign: '-1px' }} />
                   Replace
@@ -106,7 +119,7 @@ export function ArtworkInspector({
                 </>
               )}
             </button>
-            {spec && (
+            {hasImage && (
               <button
                 type="button"
                 className="icon-danger-btn"
@@ -120,10 +133,44 @@ export function ArtworkInspector({
           </div>
         </div>
 
-        {spec && (
+        <div className="artwork-dim-badge">{dims.label}</div>
+
+        {slot === 'body' && (
+          <div className="floor-inputs" style={{ marginTop: 6 }}>
+            <label className="axis-field">
+              <span>HEIGHT (%)</span>
+              <input
+                type="number"
+                min={10}
+                max={100}
+                step={5}
+                disabled={disabled}
+                value={Math.round(heightRatio * 100)}
+                onChange={(e) => {
+                  const pct = Math.min(100, Math.max(10, Number(e.target.value) || 72));
+                  onUpdateSlot(slot, { heightRatio: pct / 100 });
+                }}
+              />
+            </label>
+            <label className="axis-field">
+              <span>SEAM (°)</span>
+              <input
+                type="number"
+                step={15}
+                disabled={disabled}
+                value={spec?.seamDeg ?? 0}
+                onChange={(e) =>
+                  onUpdateSlot(slot, { seamDeg: Number(e.target.value) || 0 })
+                }
+              />
+            </label>
+          </div>
+        )}
+
+        {hasImage && spec && (
           <>
             {thumbUrl && (
-              <div className="artwork-thumb">
+              <div className="artwork-thumb" style={{ marginTop: 6 }}>
                 <img src={thumbUrl} alt={`${title} thumbnail`} />
               </div>
             )}
@@ -168,20 +215,7 @@ export function ArtworkInspector({
                   }
                 />
               </label>
-              {slot === 'body' ? (
-                <label className="axis-field">
-                  <span>SEAM (°)</span>
-                  <input
-                    type="number"
-                    step={15}
-                    disabled={disabled}
-                    value={spec.seamDeg ?? 0}
-                    onChange={(e) =>
-                      onUpdateSlot(slot, { seamDeg: Number(e.target.value) || 0 })
-                    }
-                  />
-                </label>
-              ) : (
+              {slot === 'lid' && (
                 <label className="axis-field">
                   <span>FIT MODE</span>
                   <select
@@ -208,7 +242,20 @@ export function ArtworkInspector({
   return (
     <div style={{ marginTop: 10 }}>
       <div className="spec-divider" />
-      <div className="panel-title">Smart Mockup Artwork</div>
+      <div className="panel-header-row" style={{ marginBottom: 8 }}>
+        <div className="panel-title">Smart Mockup Artwork</div>
+        {onToggleForceGuide && (
+          <button
+            type="button"
+            className={`mini-action-btn ${forceGuideOverArtwork ? 'is-active' : ''}`}
+            onClick={onToggleForceGuide}
+            title="สลับดู Guide กริดสีขาวทับบน Artwork"
+          >
+            <Eye size={11} style={{ marginRight: 3, verticalAlign: '-1px' }} />
+            {forceGuideOverArtwork ? 'Guide On' : 'Grid/AW'}
+          </button>
+        )}
+      </div>
       {ratioWarning && (
         <div className="parts-warning" style={{ marginBottom: 8 }}>
           <AlertTriangle size={13} />

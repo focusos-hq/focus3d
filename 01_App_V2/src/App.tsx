@@ -173,6 +173,15 @@ export function App() {
   const [unsavedModalOpen, setUnsavedModalOpen] = useState(false);
   const [shortcutOpen, setShortcutOpen] = useState(false);
   const [gridVisible, setGridVisible] = useState(true);
+  const [floorVisible, setFloorVisible] = useState(true);
+  const [artworkGuideVisible, setArtworkGuideVisible] = useState(true);
+  const [forceGuideOverArtwork, setForceGuideOverArtwork] = useState(false);
+  const [activeArtworkSlot, setActiveArtworkSlot] = useState<{
+    objectId: string;
+    slot: 'body' | 'lid';
+  } | null>(null);
+  const quickArtworkInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingQuickSlotRef = useRef<{ objectId: string; slot: 'body' | 'lid' } | null>(null);
   const [cleanPreview, setCleanPreview] = useState(false);
   const [camCanBack, setCamCanBack] = useState(false);
   const [camCanForward, setCamCanForward] = useState(false);
@@ -666,7 +675,7 @@ export function App() {
   };
 
   return (
-    <div className="studio-shell">
+    <div className={`studio-shell ${cleanPreview ? 'is-clean-preview' : ''}`}>
       <input
         ref={fileInputRef}
         type="file"
@@ -681,120 +690,190 @@ export function App() {
         style={{ display: 'none' }}
         onChange={handleImportAsset}
       />
+      <input
+        ref={quickArtworkInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          const target = pendingQuickSlotRef.current;
+          if (!file || !target || isReadOnly) return;
+          const aspectRatio = await new Promise<number>((resolve) => {
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => {
+              const r = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
+              URL.revokeObjectURL(url);
+              resolve(Math.round(r * 1000) / 1000);
+            };
+            img.onerror = () => {
+              URL.revokeObjectURL(url);
+              resolve(1);
+            };
+            img.src = url;
+          });
+          const { assetRef } = await assetStoreRef.current.importFile(file, scene.assets);
+          setAssetVersion((v) => v + 1);
+          commitScene((prev) => ({
+            ...prev,
+            assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
+              ? prev.assets
+              : [...prev.assets, assetRef],
+            objects: prev.objects.map((obj) => {
+              if (obj.id !== target.objectId) return obj;
+              const prevSlot = obj.artworks?.[target.slot];
+              return {
+                ...obj,
+                artworks: {
+                  ...obj.artworks,
+                  [target.slot]: {
+                    ...prevSlot,
+                    assetRef: assetRef.assetId,
+                    aspectRatio,
+                  },
+                },
+              };
+            }),
+          }));
+        }}
+      />
 
-      {!cleanPreview && (
-      <header className="studio-header">
-        <div className="header-left">
-          <div className="brand">
-            <Layers size={18} color="#2563eb" />
-            <span>Focus 3D</span>
-            <span className="badge">V2</span>
-          </div>
-          <nav className="mode-tabs" aria-label="Workspace Mode">
+      <div className="studio-window">
+        {!cleanPreview && (
+          <aside className="studio-rail" aria-label="Primary Navigation">
             <button
               type="button"
-              className={`mode-tab ${mode === 'projects' ? 'is-active' : ''}`}
+              className="rail-brand"
               onClick={() => navigateMode('projects')}
+              title="Focus 3D Mockup Studio V2"
             >
-              <FolderOpen size={14} />
-              <span>Projects</span>
+              <Layers size={20} color="#ffffff" />
             </button>
-            <button
-              type="button"
-              className={`mode-tab ${mode === 'editor' ? 'is-active' : ''}`}
-              onClick={() => navigateMode('editor')}
-            >
-              <Box size={14} />
-              <span>3D Editor</span>
-            </button>
-            <button
-              type="button"
-              className={`mode-tab ${mode === 'plan2d' ? 'is-active' : ''}`}
-              onClick={() => navigateMode('plan2d')}
-            >
-              <Ruler size={14} />
-              <span>2D Plan</span>
-            </button>
-            <button
-              type="button"
-              className={`mode-tab ${mode === 'export' ? 'is-active' : ''}`}
-              onClick={() => navigateMode('export')}
-            >
-              <Download size={14} />
-              <span>Export</span>
-            </button>
-          </nav>
-        </div>
 
-        <div className="header-center">
-          <input
-            className="project-title-input"
-            disabled={isReadOnly}
-            value={scene.projectName}
-            onChange={(e) => {
-              const name = e.target.value;
-              commitScene((prev) => ({ ...prev, projectName: name }));
-            }}
-            aria-label="Project Name"
-          />
-          <div className="header-meta">
-            <span className="workspace-pill" style={{ marginRight: 6 }}>
-              {isPackaging ? 'Packaging (mm)' : 'Booth (m)'}
-            </span>
-            {Math.round(scene.floor.width * unitFactor * 100) / 100}
-            {unitLabel} × {Math.round(scene.floor.depth * unitFactor * 100) / 100}
-            {unitLabel} · {scene.objects.length} objects
-          </div>
-        </div>
+            <nav className="rail-nav" aria-label="Workspace Mode">
+              <button
+                type="button"
+                className={`rail-nav-btn ${mode === 'projects' ? 'is-active' : ''}`}
+                onClick={() => navigateMode('projects')}
+              >
+                <span className="rail-nav-icon">
+                  <FolderOpen size={18} />
+                </span>
+                <span className="rail-nav-label">Home</span>
+              </button>
+              <button
+                type="button"
+                className={`rail-nav-btn ${mode === 'editor' ? 'is-active' : ''}`}
+                onClick={() => navigateMode('editor')}
+              >
+                <span className="rail-nav-icon">
+                  <Box size={18} />
+                </span>
+                <span className="rail-nav-label">3D View</span>
+              </button>
+              <button
+                type="button"
+                className={`rail-nav-btn ${mode === 'plan2d' ? 'is-active' : ''}`}
+                onClick={() => navigateMode('plan2d')}
+              >
+                <span className="rail-nav-icon">
+                  <Ruler size={18} />
+                </span>
+                <span className="rail-nav-label">2D Plan</span>
+              </button>
+              <button
+                type="button"
+                className={`rail-nav-btn ${mode === 'export' ? 'is-active' : ''}`}
+                onClick={() => navigateMode('export')}
+              >
+                <span className="rail-nav-icon">
+                  <Download size={18} />
+                </span>
+                <span className="rail-nav-label">Export</span>
+              </button>
+            </nav>
 
-        <div className="header-actions">
-          <button
-            type="button"
-            className="header-btn"
-            disabled={isReadOnly || cloudBusy}
-            onClick={() => void handleSaveProject()}
-            title={cloudRevision === null ? 'Save locally' : 'Save to Google Drive'}
-          >
-            <Save size={14} />
-            <span>Save</span>
-          </button>
-          <button
-            type="button"
-            className="header-btn"
-            onClick={() => fileInputRef.current?.click()}
-            title="Import JSON (supports v6)"
-          >
-            <Upload size={14} />
-            <span>Import JSON</span>
-          </button>
-          <button
-            type="button"
-            className="header-btn"
-            onClick={handleExportJson}
-            title="Export V2 JSON"
-          >
-            <Download size={14} />
-            <span>Export JSON</span>
-          </button>
-          <button
-            type="button"
-            className="header-btn"
-            onClick={() => setShortcutOpen(true)}
-            title="Keyboard Shortcuts (?)"
-            aria-label="Keyboard Shortcuts"
-          >
-            <HelpCircle size={14} />
-          </button>
-          <div className={`save-pill ${isDirty ? 'is-dirty' : ''}`}>
-            {cloudRevision !== null ? 'Drive · v' + cloudRevision + (isDirty ? ' · ยังไม่ได้บันทึก' : '') : isDirty
-              ? localDraftSavedAt
-                ? `Local draft (${new Date(localDraftSavedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}) · Cloud unsaved`
-                : 'Unsaved local changes · Cloud offline'
-              : 'Local synced · Cloud offline'}
-          </div>
-        </div>
-      </header>
-      )}
+            <div className="rail-footer">
+              <button
+                type="button"
+                className="rail-util-btn"
+                onClick={() => setShortcutOpen(true)}
+                title="Keyboard Shortcuts (?)"
+                aria-label="Keyboard Shortcuts"
+              >
+                <HelpCircle size={17} />
+              </button>
+            </div>
+          </aside>
+        )}
+
+        <div className="studio-main">
+          {!cleanPreview && (
+          <header className="studio-header">
+            <div className="header-left">
+              <input
+                className="project-title-input"
+                disabled={isReadOnly}
+                value={scene.projectName}
+                onChange={(e) => {
+                  const name = e.target.value;
+                  commitScene((prev) => ({ ...prev, projectName: name }));
+                }}
+                aria-label="Project Name"
+              />
+              <div className="header-meta">
+                <span className="workspace-pill">
+                  {isPackaging ? 'Packaging (mm)' : 'Booth (m)'}
+                </span>
+                <span>
+                  {Math.round(scene.floor.width * unitFactor * 100) / 100}
+                  {unitLabel} × {Math.round(scene.floor.depth * unitFactor * 100) / 100}
+                  {unitLabel} · {scene.objects.length} objects
+                </span>
+              </div>
+            </div>
+
+            <div className="header-actions">
+              <div className={`save-pill ${isDirty ? 'is-dirty' : ''}`}>
+                {cloudRevision !== null ? 'Drive · v' + cloudRevision + (isDirty ? ' · ยังไม่ได้บันทึก' : '') : isDirty
+                  ? localDraftSavedAt
+                    ? `Draft ${new Date(localDraftSavedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`
+                    : 'Unsaved draft'
+                  : 'Synced'}
+              </div>
+              <button
+                type="button"
+                className="header-btn"
+                onClick={() => fileInputRef.current?.click()}
+                title="Import JSON (supports v6)"
+              >
+                <Upload size={14} />
+                <span>Import</span>
+              </button>
+              <button
+                type="button"
+                className="header-btn"
+                onClick={handleExportJson}
+                title="Export V2 JSON"
+              >
+                <Download size={14} />
+                <span>JSON</span>
+              </button>
+              <button
+                type="button"
+                className="header-btn is-primary"
+                disabled={isReadOnly || cloudBusy}
+                onClick={() => void handleSaveProject()}
+                title={cloudRevision === null ? 'Save locally' : 'Save to Google Drive'}
+              >
+                <Save size={14} />
+                <span>Save</span>
+              </button>
+            </div>
+          </header>
+          )}
 
       {isReadOnly && (
         <div className="warning-banner" role="status">
@@ -890,7 +969,8 @@ export function App() {
             style={{
               gridTemplateColumns: cleanPreview
                 ? '0px 1fr 0px'
-                : `${leftOpen ? '240px' : '0px'} 1fr ${rightOpen ? '272px' : '0px'}`,
+                : `${leftOpen ? '252px' : '0px'} 1fr ${rightOpen ? '292px' : '0px'}`,
+              gap: cleanPreview ? '0px' : undefined,
             }}
           >
             <aside className={`panel panel-left ${leftOpen ? '' : 'is-collapsed'}`}>
@@ -1275,6 +1355,25 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    className={`gizmo-btn ${floorVisible ? 'is-active' : ''}`}
+                    onClick={() => setFloorVisible((f) => !f)}
+                    title="Toggle Floor Outline"
+                  >
+                    <Square size={14} />
+                  </button>
+                  {isPackaging && (
+                    <button
+                      type="button"
+                      className={`gizmo-btn ${artworkGuideVisible ? 'is-active' : ''}`}
+                      onClick={() => setArtworkGuideVisible((a) => !a)}
+                      title="Toggle Artwork Surface Guide (White Grid)"
+                    >
+                      <ImageIcon size={14} />
+                      <span>AW Guide</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
                     className="gizmo-btn"
                     onClick={() => setCleanPreview(true)}
                     title="Clean Preview (Hide UI & Grid)"
@@ -1377,11 +1476,26 @@ export function App() {
                   gizmoMode={isReadOnly ? 'select' : gizmoMode}
                   snapEnabled={snapEnabled}
                   gridVisible={gridVisible}
+                  floorVisible={floorVisible}
+                  artworkGuideVisible={isPackaging && artworkGuideVisible}
+                  forceGuideOverArtwork={forceGuideOverArtwork}
                   cleanPreview={cleanPreview}
                   focusRequest={focusRequest}
                   assetStore={assetStoreRef.current}
                   assetVersion={assetVersion}
-                  onSelect={setSelectedId}
+                  onSelect={(id, additive) => {
+                    if (!id) setActiveArtworkSlot(null);
+                    setSelectedId(id, additive);
+                  }}
+                  onArtworkSlotClick={(objectId, slot) => {
+                    setActiveArtworkSlot({ objectId, slot });
+                    setRightOpen(true);
+                    const targetObj = scene.objects.find((o) => o.id === objectId);
+                    if (!isReadOnly && targetObj && !targetObj.locked) {
+                      pendingQuickSlotRef.current = { objectId, slot };
+                      quickArtworkInputRef.current?.click();
+                    }
+                  }}
                   onFocusObject={(id) => triggerFocus(id)}
                   onTransformStart={() => {
                     preDragSceneRef.current = currentScene.current;
@@ -1591,9 +1705,17 @@ export function App() {
                     </label>
 
                     <ArtworkInspector
+                      object={selectedObject}
                       artworks={selectedObject.artworks}
                       assetStore={assetStoreRef.current}
                       disabled={Boolean(selectedObject.locked) || isReadOnly}
+                      activeSlot={
+                        activeArtworkSlot?.objectId === selectedObject.id
+                          ? activeArtworkSlot.slot
+                          : null
+                      }
+                      forceGuideOverArtwork={forceGuideOverArtwork}
+                      onToggleForceGuide={() => setForceGuideOverArtwork((v) => !v)}
                       onAssignSlot={async (slot, file, aspectRatio) => {
                         const { assetRef } = await assetStoreRef.current.importFile(
                           file,
@@ -1629,7 +1751,7 @@ export function App() {
                             ...obj.artworks,
                             [slot]: obj.artworks?.[slot]
                               ? { ...obj.artworks[slot]!, ...patch }
-                              : undefined,
+                              : { assetRef: '', ...patch },
                           },
                         }));
                       }}
@@ -1802,6 +1924,8 @@ export function App() {
       ) : (
         <ExportPanel scene={scene} assetStore={assetStoreRef.current} />
       )}
+        </div>
+      </div>
 
       <ShortcutModal open={shortcutOpen} onClose={() => setShortcutOpen(false)} />
       <UnsavedModal

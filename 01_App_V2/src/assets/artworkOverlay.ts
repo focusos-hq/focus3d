@@ -2,6 +2,183 @@ import * as THREE from 'three';
 import type { AssetStore } from './assetStore';
 import type { ArtworkSlotSpec, SceneObject } from '../types/scene';
 
+export type ArtworkSlotName = 'body' | 'lid';
+
+export interface ArtworkGuideOptions {
+  showGuide: boolean;
+  forceGuideOverArtwork?: boolean;
+  cleanPreview?: boolean;
+}
+
+export function isLidObject(obj: SceneObject): boolean {
+  const part = (obj.partId ?? '').toLowerCase();
+  const name = obj.name.toLowerCase();
+  return part.includes('lid') || name.includes('lid') || (obj.kind === 'cylinder' && obj.scale.y <= 0.025);
+}
+
+export function getDefaultSlotsForObject(obj: SceneObject): ArtworkSlotName[] {
+  if (obj.kind === 'model') return [];
+  if (isLidObject(obj)) return ['lid'];
+  if (obj.kind === 'cylinder' || obj.kind === 'box') {
+    return obj.artworks?.lid ? ['body', 'lid'] : ['body'];
+  }
+  return ['body'];
+}
+
+export function getSlotDimensionsMm(
+  obj: SceneObject,
+  slot: ArtworkSlotName,
+  heightRatio = 0.72,
+): { widthMm: number; heightMm: number; diameterMm: number; label: string } {
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+  const diameterMm = round1(obj.scale.x * 1000);
+
+  if (slot === 'lid') {
+    return {
+      widthMm: diameterMm,
+      heightMm: diameterMm,
+      diameterMm,
+      label: `Ø ${diameterMm} mm`,
+    };
+  }
+
+  if (obj.kind === 'cylinder') {
+    const circumferenceMm = round1(Math.PI * obj.scale.x * 1000);
+    const heightMm = round1(obj.scale.y * heightRatio * 1000);
+    return {
+      widthMm: circumferenceMm,
+      heightMm,
+      diameterMm,
+      label: `Ø${diameterMm} · ${circumferenceMm} × ${heightMm} mm`,
+    };
+  }
+
+  const widthMm = round1(obj.scale.x * 0.96 * 1000);
+  const heightMm = round1(obj.scale.y * heightRatio * 1000);
+  return {
+    widthMm,
+    heightMm,
+    diameterMm,
+    label: `${widthMm} × ${heightMm} mm`,
+  };
+}
+
+function createGuideTexture(
+  slot: ArtworkSlotName,
+  dimLabel: string,
+): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    // Crisp white surface
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+
+    // Light-gray fine grid
+    const step = 32;
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= size; i += step) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, size);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(size, i);
+      ctx.stroke();
+    }
+
+    // Major grid lines every 4 cells
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i <= size; i += step * 4) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, size);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(size, i);
+      ctx.stroke();
+    }
+
+    // Border / seam indicator
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 4;
+    if (slot === 'lid') {
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, size / 2 - 6, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(2, 2, size - 4, size - 4);
+      // Seam lines at left/right edges (dashed indigo)
+      ctx.save();
+      ctx.setLineDash([8, 6]);
+      ctx.strokeStyle = '#8b7cf8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(4, 0);
+      ctx.lineTo(4, size);
+      ctx.moveTo(size - 4, 0);
+      ctx.lineTo(size - 4, size);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Front centerline
+    ctx.save();
+    ctx.setLineDash([10, 6]);
+    ctx.strokeStyle = '#6353f1';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 0);
+    ctx.lineTo(size / 2, size);
+    ctx.stroke();
+    if (slot === 'lid') {
+      ctx.beginPath();
+      ctx.moveTo(0, size / 2);
+      ctx.lineTo(size, size / 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Dimension & action pill in center
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    const boxW = 300;
+    const boxH = 74;
+    const bx = (size - boxW) / 2;
+    const by = (size - boxH) / 2;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#c4b5fd';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#4c3ce6';
+    ctx.font = 'bold 20px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(slot === 'lid' ? 'LID ARTWORK' : 'BODY WRAP', size / 2, by + 24);
+
+    ctx.fillStyle = '#334155';
+    ctx.font = '600 16px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(dimLabel, size / 2, by + 50);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function applySlotTransformToTexture(tex: THREE.Texture, spec: ArtworkSlotSpec): void {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.center.set(0.5, 0.5);
@@ -10,27 +187,47 @@ function applySlotTransformToTexture(tex: THREE.Texture, spec: ArtworkSlotSpec):
   tex.needsUpdate = true;
 }
 
+function buildOverlayGeometry(
+  slot: ArtworkSlotName,
+  kind: SceneObject['kind'],
+  heightRatio: number,
+): THREE.BufferGeometry {
+  if (slot === 'lid') {
+    return kind === 'cylinder'
+      ? new THREE.CircleGeometry(0.49, 48)
+      : new THREE.PlaneGeometry(0.96, 0.96);
+  }
+  return kind === 'cylinder'
+    ? new THREE.CylinderGeometry(0.504, 0.504, heightRatio, 48, 1, true)
+    : new THREE.PlaneGeometry(0.96, heightRatio);
+}
+
+function positionOverlayMesh(
+  mesh: THREE.Mesh,
+  slot: ArtworkSlotName,
+  kind: SceneObject['kind'],
+  spec?: ArtworkSlotSpec,
+): void {
+  if (slot === 'lid') {
+    mesh.position.set(0, 0.503, 0);
+    mesh.rotation.set(-Math.PI / 2, 0, 0);
+  } else if (kind === 'cylinder') {
+    mesh.position.set(0, spec?.offsetY ? THREE.MathUtils.clamp(spec.offsetY, -0.25, 0.25) : 0, 0);
+    mesh.rotation.set(0, THREE.MathUtils.degToRad(spec?.seamDeg ?? 0), 0);
+  } else {
+    mesh.position.set(0, spec?.offsetY ? THREE.MathUtils.clamp(spec.offsetY, -0.25, 0.25) : 0, 0.503);
+  }
+}
+
 function buildOverlayMesh(
-  slot: 'body' | 'lid',
+  slot: ArtworkSlotName,
   kind: SceneObject['kind'],
   spec: ArtworkSlotSpec,
   tex: THREE.Texture,
 ): THREE.Mesh {
   applySlotTransformToTexture(tex, spec);
-
-  let geo: THREE.BufferGeometry;
-  if (slot === 'lid') {
-    geo =
-      kind === 'cylinder'
-        ? new THREE.CircleGeometry(0.49, 48)
-        : new THREE.PlaneGeometry(0.96, 0.96);
-  } else {
-    const heightRatio = Math.min(1, Math.max(0.1, spec.heightRatio ?? 0.72));
-    geo =
-      kind === 'cylinder'
-        ? new THREE.CylinderGeometry(0.504, 0.504, heightRatio, 48, 1, true)
-        : new THREE.PlaneGeometry(0.96, heightRatio);
-  }
+  const heightRatio = Math.min(1, Math.max(0.1, spec.heightRatio ?? 0.72));
+  const geo = buildOverlayGeometry(slot, kind, heightRatio);
 
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
@@ -45,16 +242,38 @@ function buildOverlayMesh(
 
   const overlay = new THREE.Mesh(geo, mat);
   overlay.name = `__artwork_${slot}`;
-  if (slot === 'lid') {
-    overlay.position.set(0, 0.503, 0);
-    overlay.rotation.set(-Math.PI / 2, 0, 0);
-  } else if (kind === 'cylinder') {
-    overlay.rotation.set(0, THREE.MathUtils.degToRad(spec.seamDeg ?? 0), 0);
-  } else {
-    overlay.position.set(0, 0, 0.503);
-  }
-
+  overlay.userData.artworkSlot = slot;
+  positionOverlayMesh(overlay, slot, kind, spec);
   return overlay;
+}
+
+function buildGuideMesh(
+  slot: ArtworkSlotName,
+  obj: SceneObject,
+  spec: ArtworkSlotSpec | undefined,
+): THREE.Mesh {
+  const heightRatio = Math.min(1, Math.max(0.1, spec?.heightRatio ?? 0.72));
+  const dims = getSlotDimensionsMm(obj, slot, heightRatio);
+  const tex = createGuideTexture(slot, dims.label);
+  const geo = buildOverlayGeometry(slot, obj.kind, heightRatio);
+
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.92,
+    roughness: 0.85,
+    metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    side: THREE.DoubleSide,
+  });
+
+  const guide = new THREE.Mesh(geo, mat);
+  guide.name = `__artwork_guide_${slot}`;
+  guide.userData.artworkSlot = slot;
+  guide.userData.isArtworkGuide = true;
+  positionOverlayMesh(guide, slot, obj.kind, spec);
+  return guide;
 }
 
 export function clearArtworkOverlays(parent: THREE.Object3D): void {
@@ -74,24 +293,43 @@ export function syncArtworkOverlays(
   obj: SceneObject,
   assetStore: AssetStore,
   textureLoader: THREE.TextureLoader,
+  guideOptions: ArtworkGuideOptions = { showGuide: false },
 ): void {
   const bodyKey = obj.artworks?.body ? JSON.stringify(obj.artworks.body) : '';
   const lidKey = obj.artworks?.lid ? JSON.stringify(obj.artworks.lid) : '';
-  const combinedKey = `${obj.kind}|${bodyKey}|${lidKey}`;
+  const scaleKey = `${obj.scale.x}|${obj.scale.y}|${obj.scale.z}`;
+  const guideKey = `${guideOptions.showGuide ? 1 : 0}|${guideOptions.forceGuideOverArtwork ? 1 : 0}|${guideOptions.cleanPreview ? 1 : 0}`;
+  const combinedKey = `${obj.kind}|${obj.partId ?? ''}|${obj.name}|${scaleKey}|${bodyKey}|${lidKey}|${guideKey}`;
+
   if (parent.userData.artworkKey === combinedKey) return;
   parent.userData.artworkKey = combinedKey;
 
   clearArtworkOverlays(parent);
 
-  const slots: Array<['body' | 'lid', ArtworkSlotSpec | undefined]> = [
-    ['body', obj.artworks?.body],
-    ['lid', obj.artworks?.lid],
-  ];
+  const defaultSlots = getDefaultSlotsForObject(obj);
+  const allSlots = Array.from(
+    new Set<ArtworkSlotName>([
+      ...defaultSlots,
+      ...(obj.artworks?.body ? (['body'] as const) : []),
+      ...(obj.artworks?.lid ? (['lid'] as const) : []),
+    ]),
+  );
 
-  for (const [slotName, spec] of slots) {
-    if (!spec) continue;
-    const url = assetStore.getObjectUrl(spec.assetRef);
-    if (!url) continue;
+  for (const slotName of allSlots) {
+    const spec = obj.artworks?.[slotName];
+    const url = spec?.assetRef ? assetStore.getObjectUrl(spec.assetRef) : undefined;
+    const shouldShowGuide =
+      Boolean(guideOptions.showGuide) &&
+      !guideOptions.cleanPreview &&
+      (!url || Boolean(guideOptions.forceGuideOverArtwork));
+
+    if (shouldShowGuide) {
+      const guide = buildGuideMesh(slotName, obj, spec);
+      parent.add(guide);
+      continue;
+    }
+
+    if (!spec || !url) continue;
 
     textureLoader.load(url, (tex) => {
       if (parent.userData.artworkKey !== combinedKey) {
@@ -111,12 +349,12 @@ export async function addArtworkOverlaysAsync(
   textureLoader: THREE.TextureLoader,
   disposables: Array<{ dispose: () => void }>,
 ): Promise<void> {
-  const slots: Array<['body' | 'lid', ArtworkSlotSpec | undefined]> = [
+  const slots: Array<[ArtworkSlotName, ArtworkSlotSpec | undefined]> = [
     ['body', obj.artworks?.body],
     ['lid', obj.artworks?.lid],
   ];
   for (const [slotName, spec] of slots) {
-    if (!spec) continue;
+    if (!spec?.assetRef) continue;
     const url = assetStore.getObjectUrl(spec.assetRef);
     if (!url) continue;
     try {
