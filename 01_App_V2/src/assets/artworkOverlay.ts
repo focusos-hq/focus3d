@@ -6,6 +6,7 @@ export type ArtworkSlotName = 'body' | 'lid';
 
 export interface ArtworkGuideOptions {
   showGuide: boolean;
+  guideOpacity?: number;
   forceGuideOverArtwork?: boolean;
   cleanPreview?: boolean;
 }
@@ -220,19 +221,22 @@ function positionOverlayMesh(
 }
 
 function buildOverlayMesh(
-  slot: ArtworkSlotName,
+  slot: 'body' | 'lid',
   kind: SceneObject['kind'],
   spec: ArtworkSlotSpec,
   tex: THREE.Texture,
 ): THREE.Mesh {
   applySlotTransformToTexture(tex, spec);
   const heightRatio = Math.min(1, Math.max(0.1, spec.heightRatio ?? 0.72));
+  const slotOpacity = THREE.MathUtils.clamp(spec.opacity ?? 1, 0, 1);
   const geo = buildOverlayGeometry(slot, kind, heightRatio);
 
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
     transparent: true,
-    alphaTest: 0.01,
+    opacity: slotOpacity,
+    alphaTest: 0.004,
+    depthWrite: slotOpacity >= 0.99,
     roughness: 0.4,
     metalness: 0.05,
     polygonOffset: true,
@@ -242,6 +246,7 @@ function buildOverlayMesh(
 
   const overlay = new THREE.Mesh(geo, mat);
   overlay.name = `__artwork_${slot}`;
+  overlay.renderOrder = slot === 'lid' ? 3 : 2;
   overlay.userData.artworkSlot = slot;
   positionOverlayMesh(overlay, slot, kind, spec);
   return overlay;
@@ -251,16 +256,19 @@ function buildGuideMesh(
   slot: ArtworkSlotName,
   obj: SceneObject,
   spec: ArtworkSlotSpec | undefined,
+  guideOpacity = 0.4,
 ): THREE.Mesh {
   const heightRatio = Math.min(1, Math.max(0.1, spec?.heightRatio ?? 0.72));
   const dims = getSlotDimensionsMm(obj, slot, heightRatio);
   const tex = createGuideTexture(slot, dims.label);
   const geo = buildOverlayGeometry(slot, obj.kind, heightRatio);
+  const clampedGuideOpacity = THREE.MathUtils.clamp(guideOpacity, 0, 1);
 
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
     transparent: true,
-    opacity: 0.92,
+    opacity: clampedGuideOpacity,
+    depthWrite: false,
     roughness: 0.85,
     metalness: 0.0,
     polygonOffset: true,
@@ -270,6 +278,7 @@ function buildGuideMesh(
 
   const guide = new THREE.Mesh(geo, mat);
   guide.name = `__artwork_guide_${slot}`;
+  guide.renderOrder = 2;
   guide.userData.artworkSlot = slot;
   guide.userData.isArtworkGuide = true;
   positionOverlayMesh(guide, slot, obj.kind, spec);
@@ -298,7 +307,8 @@ export function syncArtworkOverlays(
   const bodyKey = obj.artworks?.body ? JSON.stringify(obj.artworks.body) : '';
   const lidKey = obj.artworks?.lid ? JSON.stringify(obj.artworks.lid) : '';
   const scaleKey = `${obj.scale.x}|${obj.scale.y}|${obj.scale.z}`;
-  const guideKey = `${guideOptions.showGuide ? 1 : 0}|${guideOptions.forceGuideOverArtwork ? 1 : 0}|${guideOptions.cleanPreview ? 1 : 0}`;
+  const guideOpacity = guideOptions.guideOpacity ?? 0.4;
+  const guideKey = `${guideOptions.showGuide ? 1 : 0}|${guideOpacity}|${guideOptions.forceGuideOverArtwork ? 1 : 0}|${guideOptions.cleanPreview ? 1 : 0}`;
   const combinedKey = `${obj.kind}|${obj.partId ?? ''}|${obj.name}|${scaleKey}|${bodyKey}|${lidKey}|${guideKey}`;
 
   if (parent.userData.artworkKey === combinedKey) return;
@@ -324,7 +334,7 @@ export function syncArtworkOverlays(
       (!url || Boolean(guideOptions.forceGuideOverArtwork));
 
     if (shouldShowGuide) {
-      const guide = buildGuideMesh(slotName, obj, spec);
+      const guide = buildGuideMesh(slotName, obj, spec, guideOpacity);
       parent.add(guide);
       continue;
     }

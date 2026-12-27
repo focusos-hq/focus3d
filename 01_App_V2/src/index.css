@@ -2023,3 +2023,45 @@ select:focus-visible {
   color: #ffffff;
   border-color: #111827;
 }
+
+/* Artwork Opacity Controls */
+.opacity-control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.opacity-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.opacity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.opacity-row input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: #6353f1;
+  cursor: pointer;
+}
+
+.opacity-num-input {
+  width: 52px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  color: #111827;
+  text-align: center;
+}

@@ -14,6 +14,7 @@ export interface ArtworkSlotSpec {
   seamDeg?: number;
   fitMode?: ArtworkFitMode;
   aspectRatio?: number;
+  opacity?: number;
 }
 
 export interface Vec3 {

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { AlertTriangle, Eye, Image as ImageIcon, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, Eye, Image as ImageIcon, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { AssetStore } from './assetStore';
 import { getSlotDimensionsMm } from './artworkOverlay';
 import type { ArtworkFitMode, ArtworkSlotSpec, SceneObject } from '../types/scene';
@@ -13,7 +13,9 @@ interface ArtworkInspectorProps {
   assetStore: AssetStore;
   disabled: boolean;
   activeSlot?: 'body' | 'lid' | null;
+  guideOpacity?: number;
   forceGuideOverArtwork?: boolean;
+  onGuideOpacityChange?: (opacity: number) => void;
   onToggleForceGuide?: () => void;
   onAssignSlot: (
     slot: 'body' | 'lid',
@@ -21,6 +23,9 @@ interface ArtworkInspectorProps {
     aspectRatio: number,
   ) => Promise<void>;
   onUpdateSlot: (slot: 'body' | 'lid', patch: Partial<ArtworkSlotSpec>) => void;
+  onPreviewSlot?: (slot: 'body' | 'lid', patch: Partial<ArtworkSlotSpec>) => void;
+  onSlotDragStart?: () => void;
+  onSlotDragEnd?: (label: string) => void;
   onRemoveSlot: (slot: 'body' | 'lid') => void;
 }
 
@@ -47,10 +52,15 @@ export function ArtworkInspector({
   assetStore,
   disabled,
   activeSlot,
+  guideOpacity = 0.4,
   forceGuideOverArtwork = false,
+  onGuideOpacityChange,
   onToggleForceGuide,
   onAssignSlot,
   onUpdateSlot,
+  onPreviewSlot,
+  onSlotDragStart,
+  onSlotDragEnd,
   onRemoveSlot,
 }: ArtworkInspectorProps) {
   const bodyInputRef = useRef<HTMLInputElement | null>(null);
@@ -86,6 +96,7 @@ export function ArtworkInspector({
     const hasImage = Boolean(spec?.assetRef);
     const thumbUrl = spec?.assetRef ? assetStore.getObjectUrl(spec.assetRef) : undefined;
     const heightRatio = spec?.heightRatio ?? 0.72;
+    const opacityPct = Math.round((spec?.opacity ?? 1) * 100);
     const dims = getSlotDimensionsMm(object, slot, heightRatio);
     const isHighlighted = activeSlot === slot;
 
@@ -171,9 +182,66 @@ export function ArtworkInspector({
           <>
             {thumbUrl && (
               <div className="artwork-thumb" style={{ marginTop: 6 }}>
-                <img src={thumbUrl} alt={`${title} thumbnail`} />
+                <img
+                  src={thumbUrl}
+                  alt={`${title} thumbnail`}
+                  style={{ opacity: spec.opacity ?? 1 }}
+                />
               </div>
             )}
+
+            <div className="opacity-control" style={{ marginTop: 8 }}>
+              <div className="opacity-header">
+                <span>OPACITY ({opacityPct}%)</span>
+                <button
+                  type="button"
+                  className="mini-action-btn"
+                  disabled={disabled || opacityPct === 100}
+                  onClick={() => onUpdateSlot(slot, { opacity: 1 })}
+                  title="Reset opacity to 100%"
+                >
+                  <RotateCcw size={10} style={{ marginRight: 3, verticalAlign: '-1px' }} />
+                  100%
+                </button>
+              </div>
+              <div className="opacity-row">
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  disabled={disabled}
+                  value={opacityPct}
+                  aria-label={`${title} Opacity`}
+                  onPointerDown={() => onSlotDragStart?.()}
+                  onChange={(e) => {
+                    const next = Math.min(100, Math.max(0, Number(e.target.value))) / 100;
+                    if (onPreviewSlot) {
+                      onPreviewSlot(slot, { opacity: next });
+                    } else {
+                      onUpdateSlot(slot, { opacity: next });
+                    }
+                  }}
+                  onPointerUp={() => onSlotDragEnd?.(`Change ${slot} opacity`)}
+                  onKeyUp={() => onSlotDragEnd?.(`Change ${slot} opacity`)}
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  disabled={disabled}
+                  value={opacityPct}
+                  className="opacity-num-input"
+                  aria-label={`${title} Opacity %`}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const clamped = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 100;
+                    onUpdateSlot(slot, { opacity: clamped / 100 });
+                  }}
+                />
+              </div>
+            </div>
 
             <div className="floor-inputs" style={{ marginTop: 6 }}>
               <label className="axis-field">
@@ -239,6 +307,8 @@ export function ArtworkInspector({
     );
   };
 
+  const guidePct = Math.round(guideOpacity * 100);
+
   return (
     <div style={{ marginTop: 10 }}>
       <div className="spec-divider" />
@@ -256,6 +326,51 @@ export function ArtworkInspector({
           </button>
         )}
       </div>
+
+      {onGuideOpacityChange && (
+        <div className="artwork-slot-card" style={{ marginBottom: 8 }}>
+          <div className="opacity-header">
+            <span>GUIDE OPACITY ({guidePct}%)</span>
+            <button
+              type="button"
+              className="mini-action-btn"
+              disabled={guidePct === 40}
+              onClick={() => onGuideOpacityChange(0.4)}
+              title="Reset Guide Opacity to 40%"
+            >
+              40%
+            </button>
+          </div>
+          <div className="opacity-row">
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={guidePct}
+              aria-label="Guide Opacity"
+              onChange={(e) =>
+                onGuideOpacityChange(Math.min(100, Math.max(0, Number(e.target.value))) / 100)
+              }
+            />
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              value={guidePct}
+              className="opacity-num-input"
+              aria-label="Guide Opacity %"
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 40;
+                onGuideOpacityChange(clamped / 100);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {ratioWarning && (
         <div className="parts-warning" style={{ marginBottom: 8 }}>
           <AlertTriangle size={13} />

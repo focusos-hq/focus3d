@@ -175,6 +175,7 @@ export function App() {
   const [gridVisible, setGridVisible] = useState(true);
   const [floorVisible, setFloorVisible] = useState(true);
   const [artworkGuideVisible, setArtworkGuideVisible] = useState(true);
+  const [guideOpacity, setGuideOpacity] = useState(0.4);
   const [forceGuideOverArtwork, setForceGuideOverArtwork] = useState(false);
   const [activeArtworkSlot, setActiveArtworkSlot] = useState<{
     objectId: string;
@@ -190,6 +191,7 @@ export function App() {
   const isolatedSnapshotRef = useRef<Record<string, boolean> | null>(null);
   const viewportRef = useRef<Viewport3DHandle | null>(null);
   const preDragSceneRef = useRef<SceneState | null>(null);
+  const preSlotDragSceneRef = useRef<SceneState | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>(
     SAMPLE_BOOTH_FIXTURE.objects[0]?.id ? [SAMPLE_BOOTH_FIXTURE.objects[0].id] : [],
   );
@@ -1478,6 +1480,7 @@ export function App() {
                   gridVisible={gridVisible}
                   floorVisible={floorVisible}
                   artworkGuideVisible={isPackaging && artworkGuideVisible}
+                  guideOpacity={guideOpacity}
                   forceGuideOverArtwork={forceGuideOverArtwork}
                   cleanPreview={cleanPreview}
                   focusRequest={focusRequest}
@@ -1714,7 +1717,9 @@ export function App() {
                           ? activeArtworkSlot.slot
                           : null
                       }
+                      guideOpacity={guideOpacity}
                       forceGuideOverArtwork={forceGuideOverArtwork}
+                      onGuideOpacityChange={setGuideOpacity}
                       onToggleForceGuide={() => setForceGuideOverArtwork((v) => !v)}
                       onAssignSlot={async (slot, file, aspectRatio) => {
                         const { assetRef } = await assetStoreRef.current.importFile(
@@ -1754,6 +1759,38 @@ export function App() {
                               : { assetRef: '', ...patch },
                           },
                         }));
+                      }}
+                      onPreviewSlot={(slot, patch) => {
+                        if (isReadOnly || selectedObject.locked) return;
+                        setScene((prev) => ({
+                          ...prev,
+                          objects: prev.objects.map((obj) =>
+                            obj.id === selectedObject.id
+                              ? {
+                                  ...obj,
+                                  artworks: {
+                                    ...obj.artworks,
+                                    [slot]: obj.artworks?.[slot]
+                                      ? { ...obj.artworks[slot]!, ...patch }
+                                      : { assetRef: '', ...patch },
+                                  },
+                                }
+                              : obj,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      onSlotDragStart={() => {
+                        preSlotDragSceneRef.current = currentScene.current;
+                      }}
+                      onSlotDragEnd={(label) => {
+                        const before = preSlotDragSceneRef.current;
+                        preSlotDragSceneRef.current = null;
+                        if (before && before !== currentScene.current) {
+                          setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), { scene: before, label }]);
+                          setFuture([]);
+                          setIsDirty(true);
+                        }
                       }}
                       onRemoveSlot={(slot) => {
                         updateSelected((obj) => {

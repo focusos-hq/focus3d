@@ -41,6 +41,7 @@ interface Viewport3DProps {
   gridVisible?: boolean;
   floorVisible?: boolean;
   artworkGuideVisible?: boolean;
+  guideOpacity?: number;
   forceGuideOverArtwork?: boolean;
   cleanPreview?: boolean;
   focusRequest: { targetId: string | 'all'; seq: number } | null;
@@ -116,6 +117,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     gridVisible = true,
     floorVisible = true,
     artworkGuideVisible = false,
+    guideOpacity = 0.4,
     forceGuideOverArtwork = false,
     cleanPreview = false,
     focusRequest,
@@ -854,6 +856,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         mat.needsUpdate = true;
         syncArtworkOverlays(obj3d, obj, assetStore, textureLoaderRef.current, {
           showGuide: artworkGuideVisible,
+          guideOpacity,
           forceGuideOverArtwork,
           cleanPreview,
         });
@@ -887,7 +890,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     } else {
       transform.detach();
     }
-  }, [objects, selectedId, gizmoMode, snapEnabled, cleanPreview, artworkGuideVisible, forceGuideOverArtwork, assetStore, assetVersion, workspace]);
+  }, [objects, selectedId, gizmoMode, snapEnabled, cleanPreview, artworkGuideVisible, guideOpacity, forceGuideOverArtwork, assetStore, assetVersion, workspace]);
 
   useEffect(() => {
     if (gridRef.current) {
