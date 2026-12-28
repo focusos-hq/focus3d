@@ -19,7 +19,7 @@ export function isLidObject(obj: SceneObject): boolean {
 }
 
 export function getDefaultSlotsForObject(obj: SceneObject): ArtworkSlotName[] {
-  if (obj.kind === 'model' || obj.kind === 'sphere' || obj.kind === 'torus') return [];
+  if (obj.kind === 'model' || obj.kind === 'sphere' || obj.kind === 'torus' || obj.contents) return [];
   if (obj.partId?.startsWith('PROP-')) return [];
   if (isLidObject(obj)) return ['lid'];
   if (obj.kind === 'cylinder' || obj.kind === 'box') {
@@ -161,6 +161,7 @@ function buildOverlayGeometry(
   slot: ArtworkSlotName,
   kind: SceneObject['kind'],
   heightRatio: number,
+  radiusOffset = 0,
 ): THREE.BufferGeometry {
   if (slot === 'lid') {
     return kind === 'cylinder'
@@ -168,7 +169,7 @@ function buildOverlayGeometry(
       : new THREE.PlaneGeometry(0.96, 0.96);
   }
   return kind === 'cylinder'
-    ? new THREE.CylinderGeometry(0.504, 0.504, heightRatio, 48, 1, true)
+    ? new THREE.CylinderGeometry(0.504 + radiusOffset, 0.504 + radiusOffset, heightRatio, 48, 1, true)
     : new THREE.PlaneGeometry(0.96, heightRatio);
 }
 
@@ -177,16 +178,31 @@ function positionOverlayMesh(
   slot: ArtworkSlotName,
   kind: SceneObject['kind'],
   spec?: ArtworkSlotSpec,
+  inwardOffset = 0,
 ): void {
   if (slot === 'lid') {
-    mesh.position.set(0, 0.503, 0);
+    mesh.position.set(0, 0.503 - inwardOffset, 0);
     mesh.rotation.set(-Math.PI / 2, 0, 0);
   } else if (kind === 'cylinder') {
     mesh.position.set(0, spec?.offsetY ? THREE.MathUtils.clamp(spec.offsetY, -0.25, 0.25) : 0, 0);
     mesh.rotation.set(0, THREE.MathUtils.degToRad(spec?.seamDeg ?? 0), 0);
   } else {
-    mesh.position.set(0, spec?.offsetY ? THREE.MathUtils.clamp(spec.offsetY, -0.25, 0.25) : 0, 0.503);
+    mesh.position.set(0, spec?.offsetY ? THREE.MathUtils.clamp(spec.offsetY, -0.25, 0.25) : 0, 0.503 - inwardOffset);
   }
+}
+
+function applyBackTransformToTexture(tex: THREE.Texture, spec: ArtworkSlotSpec): void {
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.center.set(0.5, 0.5);
+  const sx = THREE.MathUtils.clamp(spec.backScaleX ?? 1, 0.1, 4);
+  const sy = THREE.MathUtils.clamp(spec.backScaleY ?? 1, 0.1, 4);
+  // Flip X so inner-facing BackSide image reads properly from inside/through PET
+  tex.repeat.set(-1 / sx, 1 / sy);
+  tex.offset.set((spec.backOffsetX ?? 0) / sx, -(spec.backOffsetY ?? 0) / sy);
+  tex.rotation = THREE.MathUtils.degToRad(spec.backRotationDeg ?? 0);
+  tex.needsUpdate = true;
 }
 
 function buildOverlayMesh(
@@ -199,6 +215,7 @@ function buildOverlayMesh(
   const heightRatio = Math.min(1, Math.max(0.1, spec.heightRatio ?? 0.72));
   const slotOpacity = THREE.MathUtils.clamp(spec.opacity ?? 1, 0, 1);
   const geo = buildOverlayGeometry(slot, kind, heightRatio);
+  const isClearBack = !spec.backMode || spec.backMode === 'clear';
 
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
@@ -210,7 +227,7 @@ function buildOverlayMesh(
     metalness: 0.05,
     polygonOffset: true,
     polygonOffsetFactor: -1,
-    side: THREE.DoubleSide,
+    side: isClearBack ? THREE.DoubleSide : THREE.FrontSide,
   });
 
   // Clip UVs outside [0, 1] so scaled-down artwork has clean transparent margins
@@ -232,6 +249,59 @@ function buildOverlayMesh(
   overlay.userData.artworkSlot = slot;
   positionOverlayMesh(overlay, slot, kind, spec);
   return overlay;
+}
+
+function buildBackingMesh(
+  slot: 'body' | 'lid',
+  kind: SceneObject['kind'],
+  spec: ArtworkSlotSpec,
+  backTex?: THREE.Texture,
+): THREE.Mesh | null {
+  const mode = spec.backMode;
+  if (!mode || mode === 'clear') return null;
+
+  const heightRatio = Math.min(1, Math.max(0.1, spec.heightRatio ?? 0.72));
+  const backOpacity = THREE.MathUtils.clamp(spec.backOpacity ?? 1, 0, 1);
+  const geo = buildOverlayGeometry(slot, kind, heightRatio, -0.0012);
+
+  if (backTex && mode === 'image') {
+    applyBackTransformToTexture(backTex, spec);
+  }
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: mode === 'white' ? '#ffffff' : mode === 'image' ? '#ffffff' : (spec.backColor || '#ffffff'),
+    map: mode === 'image' ? backTex ?? null : null,
+    transparent: backOpacity < 0.99 || mode === 'image',
+    opacity: backOpacity,
+    alphaTest: mode === 'image' ? 0.004 : 0,
+    depthWrite: backOpacity >= 0.99,
+    roughness: 0.72,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    side: THREE.BackSide,
+  });
+
+  if (mode === 'image' && backTex) {
+    mat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        #ifdef USE_MAP
+          if (vMapUv.x < 0.0 || vMapUv.x > 1.0 || vMapUv.y < 0.0 || vMapUv.y > 1.0) {
+            discard;
+          }
+        #endif`,
+      );
+    };
+  }
+
+  const backing = new THREE.Mesh(geo, mat);
+  backing.name = `__artwork_back_${slot}`;
+  backing.renderOrder = slot === 'lid' ? 2 : 1;
+  backing.userData.artworkSlot = slot;
+  positionOverlayMesh(backing, slot, kind, spec, 0.0006);
+  return backing;
 }
 
 function buildGuideMesh(
@@ -287,17 +357,17 @@ export function syncArtworkOverlays(
   guideOptions: ArtworkGuideOptions = { showGuide: false },
 ): void {
   const bodyGeomKey = obj.artworks?.body
-    ? `${obj.artworks.body.assetRef}|${obj.artworks.body.heightRatio ?? 0.72}`
+    ? `${obj.artworks.body.assetRef}|${obj.artworks.body.heightRatio ?? 0.72}|${obj.artworks.body.backMode ?? ''}|${obj.artworks.body.backAssetRef ?? ''}`
     : '';
   const lidGeomKey = obj.artworks?.lid
-    ? `${obj.artworks.lid.assetRef}|${obj.artworks.lid.heightRatio ?? 0.72}`
+    ? `${obj.artworks.lid.assetRef}|${obj.artworks.lid.heightRatio ?? 0.72}|${obj.artworks.lid.backMode ?? ''}|${obj.artworks.lid.backAssetRef ?? ''}`
     : '';
   const scaleKey = `${obj.scale.x}|${obj.scale.y}|${obj.scale.z}`;
   const guideOpacity = guideOptions.guideOpacity ?? 0.4;
   const guideKey = `${guideOptions.showGuide ? 1 : 0}|${guideOpacity}|${guideOptions.forceGuideOverArtwork ? 1 : 0}|${guideOptions.cleanPreview ? 1 : 0}`;
   const structKey = `${obj.kind}|${obj.partId ?? ''}|${obj.name}|${scaleKey}|${bodyGeomKey}|${lidGeomKey}|${guideKey}`;
 
-  // Fast-path in-place update when only UV transform / opacity / seam changed (no texture reload)
+  // Fast-path in-place update when only UV transform / opacity / seam / backColor changed
   if (parent.userData.artworkStructKey === structKey) {
     const slots: Array<[ArtworkSlotName, ArtworkSlotSpec | undefined]> = [
       ['body', obj.artworks?.body],
@@ -308,16 +378,36 @@ export function syncArtworkOverlays(
       const existing = parent.children.find((c) => c.name === `__artwork_${slotName}`) as
         | THREE.Mesh
         | undefined;
-      if (!existing) continue;
-      const mat = existing.material as THREE.MeshStandardMaterial;
-      if (mat.map) {
-        applySlotTransformToTexture(mat.map, spec);
+      if (existing) {
+        const mat = existing.material as THREE.MeshStandardMaterial;
+        if (mat.map) {
+          applySlotTransformToTexture(mat.map, spec);
+        }
+        const nextOpacity = THREE.MathUtils.clamp(spec.opacity ?? 1, 0, 1);
+        mat.opacity = nextOpacity;
+        mat.depthWrite = nextOpacity >= 0.99;
+        mat.needsUpdate = true;
+        positionOverlayMesh(existing, slotName, obj.kind, spec);
       }
-      const nextOpacity = THREE.MathUtils.clamp(spec.opacity ?? 1, 0, 1);
-      mat.opacity = nextOpacity;
-      mat.depthWrite = nextOpacity >= 0.99;
-      mat.needsUpdate = true;
-      positionOverlayMesh(existing, slotName, obj.kind, spec);
+
+      const backMesh = parent.children.find((c) => c.name === `__artwork_back_${slotName}`) as
+        | THREE.Mesh
+        | undefined;
+      if (backMesh) {
+        const bMat = backMesh.material as THREE.MeshStandardMaterial;
+        if (spec.backMode === 'solid') {
+          bMat.color.set(spec.backColor || '#ffffff');
+        }
+        if (bMat.map && spec.backMode === 'image') {
+          applyBackTransformToTexture(bMat.map, spec);
+        }
+        const nextBackOp = THREE.MathUtils.clamp(spec.backOpacity ?? 1, 0, 1);
+        bMat.opacity = nextBackOp;
+        bMat.transparent = nextBackOp < 0.99 || spec.backMode === 'image';
+        bMat.depthWrite = nextBackOp >= 0.99;
+        bMat.needsUpdate = true;
+        positionOverlayMesh(backMesh, slotName, obj.kind, spec, 0.0006);
+      }
     }
     return;
   }
@@ -361,6 +451,23 @@ export function syncArtworkOverlays(
       const overlay = buildOverlayMesh(slotName, obj.kind, spec, tex);
       parent.add(overlay);
     });
+
+    if (spec.backMode === 'image' && spec.backAssetRef) {
+      const backUrl = assetStore.getObjectUrl(spec.backAssetRef);
+      if (backUrl) {
+        textureLoader.load(backUrl, (backTex) => {
+          if (parent.userData.artworkKey !== combinedKey) {
+            backTex.dispose();
+            return;
+          }
+          const backing = buildBackingMesh(slotName, obj.kind, spec, backTex);
+          if (backing) parent.add(backing);
+        });
+      }
+    } else if (spec.backMode === 'white' || spec.backMode === 'solid') {
+      const backing = buildBackingMesh(slotName, obj.kind, spec);
+      if (backing) parent.add(backing);
+    }
   }
 }
 
@@ -386,6 +493,26 @@ export async function addArtworkOverlaysAsync(
       const overlay = buildOverlayMesh(slotName, obj.kind, spec, tex);
       parent.add(overlay);
       disposables.push(tex, overlay.geometry, overlay.material as THREE.Material);
+
+      if (spec.backMode === 'image' && spec.backAssetRef) {
+        const backUrl = assetStore.getObjectUrl(spec.backAssetRef);
+        if (backUrl) {
+          const backTex = await new Promise<THREE.Texture>((resolve, reject) => {
+            textureLoader.load(backUrl, resolve, undefined, reject);
+          });
+          const backing = buildBackingMesh(slotName, obj.kind, spec, backTex);
+          if (backing) {
+            parent.add(backing);
+            disposables.push(backTex, backing.geometry, backing.material as THREE.Material);
+          }
+        }
+      } else if (spec.backMode === 'white' || spec.backMode === 'solid') {
+        const backing = buildBackingMesh(slotName, obj.kind, spec);
+        if (backing) {
+          parent.add(backing);
+          disposables.push(backing.geometry, backing.material as THREE.Material);
+        }
+      }
     } catch {
       // ignore missing texture during export
     }

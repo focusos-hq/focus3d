@@ -3,6 +3,24 @@ export type CoordinateSystem = 'y-up-right-handed';
 export type WorkspaceKind = 'booth' | 'packaging';
 export type MaterialFinish = 'matte' | 'glossy' | 'clear';
 export type ArtworkFitMode = 'fit' | 'fill';
+export type ArtworkBackMode = 'white' | 'solid' | 'clear' | 'image';
+export type CookieFillLevel = 'filled' | 'half' | 'empty';
+export type CookieFlavorKind = 'golden' | 'cocoa' | 'red-velvet' | 'custom' | 'mixed';
+
+export interface CookieContentsSpec {
+  fillLevel: CookieFillLevel;
+  flavor: CookieFlavorKind;
+  customColor?: string;
+}
+
+export const COOKIE_FLAVOR_COLORS: Record<
+  Exclude<CookieFlavorKind, 'custom' | 'mixed'>,
+  { label: string; hex: string }
+> = {
+  golden: { label: 'Original / Golden', hex: '#d59b52' },
+  cocoa: { label: 'Cocoa / Dark Brown', hex: '#5b3824' },
+  'red-velvet': { label: 'Red Velvet', hex: '#8c2d2d' },
+};
 export type PrimitiveKind = 'box' | 'cylinder' | 'plane' | 'sphere' | 'torus' | 'model';
 export type AspectRatioPreset = 'free' | '1:1' | '4:5' | '16:9';
 export type LightingPresetKind = 'soft-product' | 'bright-clean' | 'warm-premium' | 'rim-light';
@@ -47,6 +65,15 @@ export interface ArtworkSlotSpec {
   fitMode?: ArtworkFitMode;
   aspectRatio?: number;
   opacity?: number;
+  backMode?: ArtworkBackMode;
+  backColor?: string;
+  backOpacity?: number;
+  backAssetRef?: string;
+  backOffsetX?: number;
+  backOffsetY?: number;
+  backScaleX?: number;
+  backScaleY?: number;
+  backRotationDeg?: number;
 }
 
 export interface Vec3 {
@@ -94,6 +121,7 @@ export interface SceneObject {
     body?: ArtworkSlotSpec;
     lid?: ArtworkSlotSpec;
   };
+  contents?: CookieContentsSpec;
   qty?: number;
   productionNotes?: string;
 }

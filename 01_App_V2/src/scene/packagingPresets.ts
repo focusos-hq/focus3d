@@ -1,6 +1,6 @@
 import type { SceneObject } from '../types/scene';
 
-export type PackagingPresetKind = 'box' | 'bottle' | 'jar' | 'lid' | 'hc8010';
+export type PackagingPresetKind = 'box' | 'bottle' | 'jar' | 'lid' | 'hc8010' | 'hc8010-filled';
 
 export function createPackagingObjects(
   preset: PackagingPresetKind,
@@ -73,6 +73,57 @@ export function createPackagingObjects(
           qty: 1,
         },
       ];
+    case 'hc8010-filled': {
+      const groupId = `grp-hc8010-${uid()}`;
+      return [
+        {
+          id: `pkg-hc8010-body-${uid()}`,
+          groupId,
+          partId: 'PKG-HC8010-BODY',
+          name: 'HC8010 Jar (Ø80×100mm)',
+          kind: 'cylinder',
+          position: { x: 0, y: 0.05, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 0.08, y: 0.1, z: 0.08 },
+          color: '#e0f2fe',
+          material: 'Clear PET',
+          finish: 'clear',
+          qty: 1,
+        },
+        {
+          id: `pkg-hc8010-lid-${uid()}`,
+          groupId,
+          partId: 'PKG-HC8010-LID',
+          name: 'HC8010 Lid (Ø82×15mm)',
+          kind: 'cylinder',
+          position: { x: 0, y: 0.106, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 0.082, y: 0.015, z: 0.082 },
+          color: '#ffffff',
+          material: 'PP White',
+          finish: 'glossy',
+          qty: 1,
+        },
+        {
+          id: `pkg-hc8010-contents-${uid()}`,
+          groupId,
+          partId: 'PKG-HC8010-CONTENTS',
+          name: 'Cookie Contents (400ml)',
+          kind: 'cylinder',
+          position: { x: 0, y: 0.05, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 0.08, y: 0.1, z: 0.08 },
+          color: '#d59b52',
+          material: 'Baked Mini Cookies',
+          finish: 'matte',
+          contents: {
+            fillLevel: 'filled',
+            flavor: 'golden',
+          },
+          qty: 1,
+        },
+      ];
+    }
     case 'hc8010':
       return [
         {

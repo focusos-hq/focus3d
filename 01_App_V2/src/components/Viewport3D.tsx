@@ -4,6 +4,10 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { syncArtworkOverlays } from '../assets/artworkOverlay';
+import {
+  buildCookieContentsInstancedMesh,
+  updateCookieContentsInstancedMesh,
+} from '../scene/cookieContents';
 import type { AssetStore } from '../assets/assetStore';
 import type { FloorSpec, LightingStudioSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene';
 
@@ -906,36 +910,54 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
       if (obj.kind !== 'model' && obj3d instanceof THREE.Mesh) {
         const mat = obj3d.material as THREE.MeshStandardMaterial;
-        if (!assetUrl) {
-          mat.color.set(obj.color);
-        }
-        const finish = obj.finish ?? 'matte';
-        if (finish === 'clear') {
+        if (obj.contents) {
           mat.transparent = true;
-          mat.opacity = 0.34;
-          mat.roughness = 0.12;
-          mat.metalness = 0.05;
+          mat.opacity = 0;
           mat.depthWrite = false;
-        } else if (finish === 'glossy') {
-          mat.transparent = false;
-          mat.opacity = 1;
-          mat.roughness = 0.18;
-          mat.metalness = 0.12;
-          mat.depthWrite = true;
+          mat.needsUpdate = true;
+          obj3d.castShadow = false;
+          obj3d.receiveShadow = false;
+          let cookieMesh = obj3d.children.find((c) => c.name === '__cookie_contents') as
+            | THREE.InstancedMesh
+            | undefined;
+          if (!cookieMesh) {
+            cookieMesh = buildCookieContentsInstancedMesh(obj.contents);
+            obj3d.add(cookieMesh);
+          } else {
+            updateCookieContentsInstancedMesh(cookieMesh, obj.contents);
+          }
         } else {
-          mat.transparent = false;
-          mat.opacity = 1;
-          mat.roughness = 0.68;
-          mat.metalness = 0.05;
-          mat.depthWrite = true;
+          if (!assetUrl) {
+            mat.color.set(obj.color);
+          }
+          const finish = obj.finish ?? 'matte';
+          if (finish === 'clear') {
+            mat.transparent = true;
+            mat.opacity = 0.34;
+            mat.roughness = 0.12;
+            mat.metalness = 0.05;
+            mat.depthWrite = false;
+          } else if (finish === 'glossy') {
+            mat.transparent = false;
+            mat.opacity = 1;
+            mat.roughness = 0.18;
+            mat.metalness = 0.12;
+            mat.depthWrite = true;
+          } else {
+            mat.transparent = false;
+            mat.opacity = 1;
+            mat.roughness = 0.68;
+            mat.metalness = 0.05;
+            mat.depthWrite = true;
+          }
+          mat.needsUpdate = true;
+          syncArtworkOverlays(obj3d, obj, assetStore, textureLoaderRef.current, {
+            showGuide: artworkGuideVisible,
+            guideOpacity,
+            forceGuideOverArtwork,
+            cleanPreview,
+          });
         }
-        mat.needsUpdate = true;
-        syncArtworkOverlays(obj3d, obj, assetStore, textureLoaderRef.current, {
-          showGuide: artworkGuideVisible,
-          guideOpacity,
-          forceGuideOverArtwork,
-          cleanPreview,
-        });
       }
     }
 
