@@ -602,10 +602,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       if (hits.length > 0) {
         const hitId = findObjectId(hits[0].object);
         onSelectRef.current(hitId, e.shiftKey);
-        const slot = hits[0].object.userData?.artworkSlot as 'body' | 'lid' | undefined;
-        if (hitId && slot && !e.shiftKey) {
-          onArtworkSlotClickRef.current?.(hitId, slot);
-        }
       } else if (!e.shiftKey) {
         onSelectRef.current(null, false);
       }
@@ -624,7 +620,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         const hitId = findObjectId(hits[0].object);
         if (hitId) {
           onSelectRef.current(hitId, false);
-          onFocusRef.current?.(hitId);
+          const slot = hits[0].object.userData?.artworkSlot as 'body' | 'lid' | undefined;
+          if (slot) {
+            onArtworkSlotClickRef.current?.(hitId, slot);
+          } else {
+            onFocusRef.current?.(hitId);
+          }
         }
       }
     };
