@@ -714,9 +714,9 @@ export function App() {
     if (!file) return;
 
     try {
-      const { assetRef } = await assetStoreRef.current.importFile(file, scene.assets);
+      const { assetRef, persistenceWarning } = await assetStoreRef.current.importFile(file, scene.assets);
       setAssetVersion((v) => v + 1);
-      setBannerError(null);
+      setBannerError(persistenceWarning ?? null);
 
       if (isModelAsset(assetRef)) {
         const modelObj: SceneObject = {
@@ -848,8 +848,9 @@ export function App() {
             };
             img.src = url;
           });
-          const { assetRef } = await assetStoreRef.current.importFile(file, scene.assets);
+          const { assetRef, persistenceWarning } = await assetStoreRef.current.importFile(file, scene.assets);
           setAssetVersion((v) => v + 1);
+          if (persistenceWarning) setBannerError(persistenceWarning);
           commitScene((prev) => ({
             ...prev,
             assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
@@ -1983,8 +1984,9 @@ export function App() {
                   setIsDirty(true);
                 }}
                 onUploadBackgroundImage={async (file) => {
-                  const { assetRef } = await assetStoreRef.current.importFile(file, scene.assets);
+                  const { assetRef, persistenceWarning } = await assetStoreRef.current.importFile(file, scene.assets);
                   setAssetVersion((v) => v + 1);
+                  if (persistenceWarning) setBannerError(persistenceWarning);
                   commitScene((prev) => ({
                     ...prev,
                     assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
@@ -2270,11 +2272,12 @@ export function App() {
                       onGuideOpacityChange={setGuideOpacity}
                       onToggleForceGuide={() => setForceGuideOverArtwork((v) => !v)}
                       onAssignSlot={async (slot, file, aspectRatio) => {
-                        const { assetRef } = await assetStoreRef.current.importFile(
+                        const { assetRef, persistenceWarning } = await assetStoreRef.current.importFile(
                           file,
                           scene.assets,
                         );
                         setAssetVersion((v) => v + 1);
+                        if (persistenceWarning) setBannerError(persistenceWarning);
                         commitScene((prev) => ({
                           ...prev,
                           assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
@@ -2299,11 +2302,12 @@ export function App() {
                         }));
                       }}
                       onAssignBackSlot={async (slot, file) => {
-                        const { assetRef } = await assetStoreRef.current.importFile(
+                        const { assetRef, persistenceWarning } = await assetStoreRef.current.importFile(
                           file,
                           scene.assets,
                         );
                         setAssetVersion((v) => v + 1);
+                        if (persistenceWarning) setBannerError(persistenceWarning);
                         commitScene((prev) => ({
                           ...prev,
                           assets: prev.assets.some((a) => a.assetId === assetRef.assetId)

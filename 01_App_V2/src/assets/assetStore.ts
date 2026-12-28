@@ -65,7 +65,7 @@ export class AssetStore {
   async importFile(
     file: File,
     existingRefs: AssetRef[],
-  ): Promise<{ assetRef: AssetRef; isDuplicate: boolean }> {
+  ): Promise<{ assetRef: AssetRef; isDuplicate: boolean; persistenceWarning?: string }> {
     const ext = getExtension(file.name);
     if (!ALLOWED_EXTENSIONS.has(ext)) {
       throw new Error(`ไม่รองรับไฟล์ชนิดนี้ (${ext || 'unknown'}): รองรับเฉพาะ GLB, GLTF, PNG, JPG, WEBP`);
@@ -102,11 +102,15 @@ export class AssetStore {
 
     this.entries.set(assetId, { ref: assetRef, blob, objectUrl });
     this.hashToId.set(hashSha256, assetId);
-    void saveLocalAssetBlob(assetRef, blob).catch(() => {
-      // ignore IndexedDB persistence error in private browsing
-    });
+    let persistenceWarning: string | undefined;
+    try {
+      await saveLocalAssetBlob(assetRef, blob);
+    } catch {
+      persistenceWarning =
+        `นำเข้า ${file.name} แล้ว แต่ไม่สามารถบันทึกลง IndexedDB ในเครื่องได้ (พื้นที่อาจเต็มหรืออยู่ในโหมด Private) — ไฟล์อาจหายเมื่อรีเฟรช`;
+    }
 
-    return { assetRef, isDuplicate: false };
+    return { assetRef, isDuplicate: false, persistenceWarning };
   }
 
   async hydrateFromLocalDb(): Promise<number> {
