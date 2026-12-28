@@ -24,6 +24,25 @@ export const COOKIE_FLAVOR_COLORS: Record<
 export type PrimitiveKind = 'box' | 'cylinder' | 'plane' | 'sphere' | 'torus' | 'model';
 export type AspectRatioPreset = 'free' | '1:1' | '4:5' | '16:9';
 export type LightingPresetKind = 'soft-product' | 'bright-clean' | 'warm-premium' | 'rim-light';
+export type AtmosphereMood =
+  | 'clean-white'
+  | 'warm-cafe'
+  | 'natural-daylight'
+  | 'pastel-campaign'
+  | 'dark-premium';
+export type BackdropMode = 'mood' | 'solid' | 'gradient' | 'image' | 'transparent';
+
+export interface SceneBackgroundSpec {
+  mood: AtmosphereMood;
+  backdropMode: BackdropMode;
+  solidColor?: string;
+  gradientTop?: string;
+  gradientBottom?: string;
+  imageAssetRef?: string;
+  imageFit?: 'fit' | 'fill';
+  showFloor?: boolean;
+  showShadow?: boolean;
+}
 
 export interface SavedCameraView {
   id: string;
@@ -55,6 +74,7 @@ export interface LightingStudioSpec {
 export interface ArtworkSlotSpec {
   assetRef: string;
   heightRatio?: number;
+  coverageDeg?: number;
   offsetX?: number;
   offsetY?: number;
   scaleX?: number;
@@ -142,5 +162,6 @@ export interface SceneState {
   cameraFov?: number;
   aspectRatio?: AspectRatioPreset;
   lighting?: LightingStudioSpec;
+  background?: SceneBackgroundSpec;
   updatedAt: string;
 }

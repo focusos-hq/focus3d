@@ -6,9 +6,11 @@ export function getSlotDimensionsMm(
   obj: SceneObject,
   slot: ArtworkSlotName,
   heightRatio = 0.72,
+  coverageDeg = 360,
 ): { widthMm: number; heightMm: number; diameterMm: number; label: string } {
   const round1 = (v: number) => Math.round(v * 10) / 10;
   const diameterMm = round1(obj.scale.x * 1000);
+  const clampedDeg = Math.min(360, Math.max(1, coverageDeg));
 
   if (slot === 'lid') {
     return {
@@ -20,13 +22,14 @@ export function getSlotDimensionsMm(
   }
 
   if (obj.kind === 'cylinder') {
-    const circumferenceMm = round1(Math.PI * obj.scale.x * 1000);
+    const circumferenceMm = Math.PI * obj.scale.x * 1000;
+    const arcWidthMm = round1(circumferenceMm * (clampedDeg / 360));
     const heightMm = round1(obj.scale.y * heightRatio * 1000);
     return {
-      widthMm: circumferenceMm,
+      widthMm: arcWidthMm,
       heightMm,
       diameterMm,
-      label: `Ø${diameterMm} · ${circumferenceMm} × ${heightMm} mm`,
+      label: `Ø${diameterMm} (${Math.round(clampedDeg)}°) · ${arcWidthMm} × ${heightMm} mm`,
     };
   }
 

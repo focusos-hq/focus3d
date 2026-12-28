@@ -84,8 +84,14 @@ export function inspectBlenderExportReadiness(
 export async function exportSceneToBlenderGlb(
   sceneState: SceneState,
   assetStore: AssetStore,
+  selectedIds?: string[],
 ): Promise<BlenderExportReport> {
-  const report = inspectBlenderExportReadiness(sceneState, assetStore);
+  const targetObjects =
+    selectedIds && selectedIds.length > 0
+      ? sceneState.objects.filter((o) => selectedIds.includes(o.id))
+      : sceneState.objects;
+  const scopedState: SceneState = { ...sceneState, objects: targetObjects };
+  const report = inspectBlenderExportReadiness(scopedState, assetStore);
   const exportScene = new THREE.Scene();
   exportScene.name = sceneState.projectName || 'Focus3D_Export';
 
@@ -93,7 +99,7 @@ export async function exportSceneToBlenderGlb(
   const textureLoader = new THREE.TextureLoader();
   const disposables: Array<{ dispose: () => void }> = [];
 
-  for (const obj of sceneState.objects) {
+  for (const obj of targetObjects) {
     if (obj.visible === false) continue;
     const assetUrl = obj.assetRef ? assetStore.getObjectUrl(obj.assetRef) : undefined;
 
@@ -257,8 +263,9 @@ export async function exportBlenderRenderPackage(
   sceneState: SceneState,
   assetStore: AssetStore,
   preset: 'soft_product' | 'bright_clean' | 'warm_premium' | 'rim_light' = 'soft_product',
+  selectedIds?: string[],
 ): Promise<BlenderExportReport> {
-  const report = await exportSceneToBlenderGlb(sceneState, assetStore);
+  const report = await exportSceneToBlenderGlb(sceneState, assetStore, selectedIds);
   const safeName =
     (sceneState.projectName || 'focus-3d-blender').replace(/[^\w\s-]/g, '').trim() ||
     'focus-3d-blender';

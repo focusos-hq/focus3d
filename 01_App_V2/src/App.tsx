@@ -1876,6 +1876,7 @@ export function App() {
                   cleanPreview={cleanPreview}
                   cameraFov={scene.cameraFov ?? 45}
                   lighting={scene.lighting}
+                  background={scene.background}
                   focusRequest={focusRequest}
                   assetStore={assetStoreRef.current}
                   assetVersion={assetVersion}
@@ -1971,18 +1972,39 @@ export function App() {
             {(lightingPanelOpen || (isPackaging && packagingStage === 'lighting')) && (
               <LightingStudioPanel
                 lighting={scene.lighting}
+                background={scene.background}
                 disabled={isReadOnly}
                 onChange={(next) => {
                   setScene((prev) => ({ ...prev, lighting: next }));
                   setIsDirty(true);
+                }}
+                onBackgroundChange={(nextBg) => {
+                  setScene((prev) => ({ ...prev, background: nextBg }));
+                  setIsDirty(true);
+                }}
+                onUploadBackgroundImage={async (file) => {
+                  const { assetRef } = await assetStoreRef.current.importFile(file, scene.assets);
+                  setAssetVersion((v) => v + 1);
+                  commitScene((prev) => ({
+                    ...prev,
+                    assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
+                      ? prev.assets
+                      : [...prev.assets, assetRef],
+                    background: {
+                      ...(prev.background ?? { mood: 'clean-white', backdropMode: 'image' }),
+                      backdropMode: 'image',
+                      imageAssetRef: assetRef.assetId,
+                    },
+                  }));
                 }}
                 onReset={() => {
                   commitScene(
                     (prev) => ({
                       ...prev,
                       lighting: { ...LIGHTING_PRESETS['soft-product'].spec },
+                      background: { mood: 'clean-white', backdropMode: 'mood' },
                     }),
-                    'Reset Lighting Studio',
+                    'Reset Lighting & Background',
                   );
                 }}
               />
@@ -2519,6 +2541,7 @@ export function App() {
             scene={scene}
             assetStore={assetStoreRef.current}
             currentCameraPose={exportCameraPose}
+            selectedIds={selectedIds}
           />
         </Suspense>
       )}

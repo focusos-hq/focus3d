@@ -34,9 +34,10 @@ interface ExportPanelProps {
   scene: SceneState;
   assetStore: AssetStore;
   currentCameraPose?: CameraPose | null;
+  selectedIds?: string[];
 }
 
-export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPanelProps) {
+export function ExportPanel({ scene, assetStore, currentCameraPose, selectedIds = [] }: ExportPanelProps) {
   const defaultPreset: RenderPreset =
     scene.workspace === 'booth' ? 'booth-event' : 'product-soft';
 
@@ -69,6 +70,7 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingGlb, setExportingGlb] = useState(false);
+  const [blenderScope, setBlenderScope] = useState<'scene' | 'selected'>('scene');
   const [blenderNote, setBlenderNote] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -214,7 +216,8 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
     setExportError(null);
     setBlenderNote(null);
     try {
-      const report = await exportSceneToBlenderGlb(scene, assetStore);
+      const targetIds = blenderScope === 'selected' && selectedIds.length > 0 ? selectedIds : undefined;
+      const report = await exportSceneToBlenderGlb(scene, assetStore, targetIds);
       setBlenderNote(
         `ส่งออก ${report.exportedObjects} ชิ้นเป็น .glb แล้ว — เปิดใน Blender: File > Import > glTF 2.0 (.glb)`,
       );
@@ -238,7 +241,8 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
             : preset === 'booth-event'
               ? 'rim_light'
               : 'soft_product';
-      const report = await exportBlenderRenderPackage(scene, assetStore, mapPreset);
+      const targetIds = blenderScope === 'selected' && selectedIds.length > 0 ? selectedIds : undefined;
+      const report = await exportBlenderRenderPackage(scene, assetStore, mapPreset, targetIds);
       setBlenderNote(
         `ส่งออก Render Package (${report.exportedObjects} ชิ้น: .glb + .py) แล้ว — เปิด Blender → Scripting → เปิดไฟล์ .py → กด Run ▶ → กด F12`,
       );
@@ -285,7 +289,8 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
                 value={quality}
                 onChange={(e) => setQuality(e.target.value as RenderQuality)}
               >
-                <option value="high">High (PBR)</option>
+                <option value="high">Final (4K Shadows + Glass)</option>
+                <option value="realistic">Realistic (PBR Glass)</option>
                 <option value="draft">Draft (Fast)</option>
               </select>
             </label>
@@ -556,9 +561,23 @@ export function ExportPanel({ scene, assetStore, currentCameraPose }: ExportPane
 
         <div className="panel-section">
           <div className="panel-header-row" style={{ marginBottom: 8 }}>
-            <div className="panel-title">Blender Handoff (.GLB)</div>
-            <span className="workspace-pill">V2-052</span>
+            <div className="panel-title">Open in Blender (.GLB)</div>
+            <span className="workspace-pill">V2-070</span>
           </div>
+
+          <label className="field" style={{ marginBottom: 8 }}>
+            <span>Export Scope</span>
+            <select
+              className="sort-select"
+              value={blenderScope}
+              onChange={(e) => setBlenderScope(e.target.value as 'scene' | 'selected')}
+            >
+              <option value="scene">Entire Scene ({scene.objects.length} objects)</option>
+              <option value="selected" disabled={selectedIds.length === 0}>
+                Selected Object ({selectedIds.length})
+              </option>
+            </select>
+          </label>
 
           {blenderReadiness.missingAssets.length > 0 && (
             <div className="parts-warning" style={{ marginBottom: 8 }}>
