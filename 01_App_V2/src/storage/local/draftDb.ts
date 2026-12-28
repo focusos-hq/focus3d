@@ -1,8 +1,9 @@
-import type { SceneState } from '../../types/scene';
+import type { AssetRef, SceneState } from '../../types/scene';
 
 const DB_NAME = 'focus3d_v2_local_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'drafts';
+const ASSETS_STORE_NAME = 'assets';
 const ACTIVE_KEY = '__active_draft__';
 
 export interface LocalDraftRecord {
@@ -13,6 +14,13 @@ export interface LocalDraftRecord {
   isDirty: boolean;
 }
 
+export interface LocalAssetRecord {
+  assetId: string;
+  ref: AssetRef;
+  blob: Blob;
+  savedAt: string;
+}
+
 function openDraftDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -20,6 +28,9 @@ function openDraftDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(ASSETS_STORE_NAME)) {
+        db.createObjectStore(ASSETS_STORE_NAME, { keyPath: 'assetId' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -75,5 +86,40 @@ export async function clearActiveDraft(): Promise<void> {
     db.close();
   } catch {
     // ignore storage cleanup errors
+  }
+}
+
+export async function saveLocalAssetBlob(ref: AssetRef, blob: Blob): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const db = await openDraftDb();
+  const record: LocalAssetRecord = {
+    assetId: ref.assetId,
+    ref,
+    blob,
+    savedAt: new Date().toISOString(),
+  };
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(ASSETS_STORE_NAME, 'readwrite');
+    tx.objectStore(ASSETS_STORE_NAME).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Failed to persist asset binary'));
+  });
+  db.close();
+}
+
+export async function loadAllLocalAssetBlobs(): Promise<LocalAssetRecord[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const db = await openDraftDb();
+    const records = await new Promise<LocalAssetRecord[]>((resolve, reject) => {
+      const tx = db.transaction(ASSETS_STORE_NAME, 'readonly');
+      const req = tx.objectStore(ASSETS_STORE_NAME).getAll();
+      req.onsuccess = () => resolve((req.result as LocalAssetRecord[] | undefined) ?? []);
+      req.onerror = () => reject(req.error ?? new Error('Failed to read local assets'));
+    });
+    db.close();
+    return records;
+  } catch {
+    return [];
   }
 }

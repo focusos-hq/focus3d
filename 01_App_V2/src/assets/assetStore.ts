@@ -1,3 +1,7 @@
+import {
+  loadAllLocalAssetBlobs,
+  saveLocalAssetBlob,
+} from '../storage/local/draftDb';
 import type { AssetRef } from '../types/scene';
 
 const MAX_ASSET_BYTES = 100 * 1024 * 1024; // 100 MB
@@ -98,8 +102,26 @@ export class AssetStore {
 
     this.entries.set(assetId, { ref: assetRef, blob, objectUrl });
     this.hashToId.set(hashSha256, assetId);
+    void saveLocalAssetBlob(assetRef, blob).catch(() => {
+      // ignore IndexedDB persistence error in private browsing
+    });
 
     return { assetRef, isDuplicate: false };
+  }
+
+  async hydrateFromLocalDb(): Promise<number> {
+    const records = await loadAllLocalAssetBlobs();
+    let added = 0;
+    for (const rec of records) {
+      if (this.entries.has(rec.assetId)) continue;
+      const objectUrl = URL.createObjectURL(rec.blob);
+      this.entries.set(rec.assetId, { ref: rec.ref, blob: rec.blob, objectUrl });
+      if (rec.ref.hashSha256) {
+        this.hashToId.set(rec.ref.hashSha256, rec.ref.assetId);
+      }
+      added += 1;
+    }
+    return added;
   }
 
   getObjectUrl(assetId: string): string | undefined {

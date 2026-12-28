@@ -33,17 +33,29 @@ function readRevisions(projectId: string): ProjectRevisionSnapshot[] {
   }
 }
 
-function appendRevisionSnapshot(projectId: string, snapshot: ProjectRevisionSnapshot): void {
+function appendRevisionSnapshot(
+  projectId: string,
+  snapshot: ProjectRevisionSnapshot,
+): { saved: boolean; warning?: string } {
   const existing = readRevisions(projectId);
   const next = [snapshot, ...existing].slice(0, MAX_REVISIONS);
   try {
     localStorage.setItem(REVISIONS_PREFIX + projectId, JSON.stringify(next));
+    return { saved: true };
   } catch {
     // Quota guard: keep fewer revisions if storage is tight
     try {
       localStorage.setItem(REVISIONS_PREFIX + projectId, JSON.stringify(next.slice(0, 5)));
+      return {
+        saved: true,
+        warning: 'พื้นที่เบราว์เซอร์ใกล้เต็ม — ลดจำนวนประวัติที่เก็บเป็น 5 เวอร์ชันล่าสุด',
+      };
     } catch {
-      // ignore if storage full
+      return {
+        saved: false,
+        warning:
+          'พื้นที่ localStorage เต็ม — บันทึกฉากล่าสุดแล้ว แต่ไม่สามารถเก็บ Revision Snapshot เพิ่มได้ (แนะนำ Export JSON สำรอง)',
+      };
     }
   }
 }
@@ -198,7 +210,10 @@ export class LocalProjectStorageAdapter implements ProjectStorageAdapter {
     return JSON.parse(raw) as SceneState;
   }
 
-  async saveProject(scene: SceneState, expectedRevision: number): Promise<{ revision: number }> {
+  async saveProject(
+    scene: SceneState,
+    expectedRevision: number,
+  ): Promise<{ revision: number; warning?: string }> {
     const list = readMetaList();
     const idx = list.findIndex((m) => m.projectId === scene.projectId);
     if (idx >= 0 && list[idx].revision !== expectedRevision) {
@@ -213,8 +228,49 @@ export class LocalProjectStorageAdapter implements ProjectStorageAdapter {
       updatedAt: now,
     };
 
-    localStorage.setItem(SCENE_PREFIX + scene.projectId, JSON.stringify(updatedScene));
-    appendRevisionSnapshot(scene.projectId, {
+    const sceneKey = SCENE_PREFIX + scene.projectId;
+    const prevSceneRaw = localStorage.getItem(sceneKey);
+
+    try {
+      localStorage.setItem(sceneKey, JSON.stringify(updatedScene));
+
+      if (idx >= 0) {
+        list[idx] = {
+          ...list[idx],
+          projectName: scene.projectName,
+          revision: nextRevision,
+          updatedAt: now,
+        };
+      } else {
+        list.unshift({
+          projectId: scene.projectId,
+          projectName: scene.projectName,
+          ownerEmail: 'owner@example.com',
+          role: 'owner',
+          revision: nextRevision,
+          updatedAt: now,
+        });
+      }
+      writeMetaList(list);
+    } catch (err) {
+      // Roll back scene write if metadata write failed so scene and metadata stay consistent
+      try {
+        if (prevSceneRaw !== null) {
+          localStorage.setItem(sceneKey, prevSceneRaw);
+        } else {
+          localStorage.removeItem(sceneKey);
+        }
+      } catch {
+        // ignore rollback error
+      }
+      throw new Error(
+        err instanceof Error
+          ? `ไม่สามารถบันทึกโปรเจกต์ลงเครื่องได้ (${err.message})`
+          : 'ไม่สามารถบันทึกโปรเจกต์ลงเครื่องได้ (พื้นที่จัดเก็บเต็ม)',
+      );
+    }
+
+    const snapResult = appendRevisionSnapshot(scene.projectId, {
       revisionId: `rev-${nextRevision}-${Date.now()}`,
       revision: nextRevision,
       savedAt: now,
@@ -223,25 +279,7 @@ export class LocalProjectStorageAdapter implements ProjectStorageAdapter {
       scene: structuredClone(updatedScene),
     });
 
-    if (idx >= 0) {
-      list[idx] = {
-        ...list[idx],
-        projectName: scene.projectName,
-        revision: nextRevision,
-        updatedAt: now,
-      };
-    } else {
-      list.unshift({
-        projectId: scene.projectId,
-        projectName: scene.projectName,
-        ownerEmail: 'owner@example.com',
-        role: 'owner',
-        revision: nextRevision,
-        updatedAt: now,
-      });
-    }
-    writeMetaList(list);
-    return { revision: nextRevision };
+    return { revision: nextRevision, warning: snapResult.warning };
   }
 
   listRevisions(projectId: string): ProjectRevisionSnapshot[] {
