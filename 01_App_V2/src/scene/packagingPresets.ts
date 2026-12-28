@@ -323,3 +323,52 @@ export const LIGHTING_PRESETS: Record<
     },
   },
 };
+
+import type { AtmosphereMood } from '../types/scene';
+
+export const ATMOSPHERE_MOODS: Record<
+  AtmosphereMood,
+  {
+    label: string;
+    swatch: string;
+    bgTop: string;
+    bgBottom: string;
+    lightingPreset: LightingPresetKind;
+  }
+> = {
+  'clean-white': {
+    label: 'Clean White',
+    swatch: '#f8fafc',
+    bgTop: '#ffffff',
+    bgBottom: '#eef2f7',
+    lightingPreset: 'bright-clean',
+  },
+  'warm-cafe': {
+    label: 'Warm Café',
+    swatch: '#f5e6d3',
+    bgTop: '#fdf6ec',
+    bgBottom: '#ebd6be',
+    lightingPreset: 'warm-premium',
+  },
+  'natural-daylight': {
+    label: 'Natural Daylight',
+    swatch: '#e0f2fe',
+    bgTop: '#f0f9ff',
+    bgBottom: '#e2e8f0',
+    lightingPreset: 'soft-product',
+  },
+  'pastel-campaign': {
+    label: 'Pastel Campaign',
+    swatch: '#ede9fe',
+    bgTop: '#f5f3ff',
+    bgBottom: '#fce7f3',
+    lightingPreset: 'soft-product',
+  },
+  'dark-premium': {
+    label: 'Dark Premium',
+    swatch: '#1e293b',
+    bgTop: '#1e293b',
+    bgBottom: '#0f172a',
+    lightingPreset: 'rim-light',
+  },
+};

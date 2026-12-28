@@ -122,8 +122,28 @@ function adaptAssets(rawAssets?: LegacyAsset[]): AssetRef[] {
   }));
 }
 
-function productionFields({groupId, visible, locked, material, finish, artworks, qty, productionNotes}: SceneObject) {
-  return {groupId, visible, locked, material, finish, artworks, qty, productionNotes};
+function productionFields({
+  groupId,
+  visible,
+  locked,
+  material,
+  finish,
+  artworks,
+  contents,
+  qty,
+  productionNotes,
+}: SceneObject) {
+  return {
+    groupId,
+    visible,
+    locked,
+    material,
+    finish,
+    artworks,
+    contents,
+    qty,
+    productionNotes,
+  };
 }
 
 export function adaptLegacySceneToV2(input: LegacyScene): SceneState {
@@ -161,6 +181,18 @@ export function adaptLegacySceneToV2(input: LegacyScene): SceneState {
       color: typeof input.floor?.color === 'string' ? input.floor.color : '#e2e8f0',
     },
     groups: input.version === 2 && Array.isArray(input.groups) ? input.groups : undefined,
+    cameraViews:
+      input.version === 2 && Array.isArray((input as unknown as SceneState).cameraViews)
+        ? (input as unknown as SceneState).cameraViews
+        : undefined,
+    cameraFov:
+      input.version === 2 && typeof (input as unknown as SceneState).cameraFov === 'number'
+        ? (input as unknown as SceneState).cameraFov
+        : undefined,
+    aspectRatio:
+      input.version === 2 ? (input as unknown as SceneState).aspectRatio : undefined,
+    lighting: input.version === 2 ? (input as unknown as SceneState).lighting : undefined,
+    background: input.version === 2 ? (input as unknown as SceneState).background : undefined,
     objects,
     assets: adaptAssets(input.assets),
     updatedAt: input.updatedAt ?? new Date().toISOString(),

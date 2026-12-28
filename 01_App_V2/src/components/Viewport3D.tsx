@@ -9,7 +9,15 @@ import {
   updateCookieContentsInstancedMesh,
 } from '../scene/cookieContents';
 import type { AssetStore } from '../assets/assetStore';
-import type { FloorSpec, LightingStudioSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene';
+import type {
+  FloorSpec,
+  LightingStudioSpec,
+  SceneBackgroundSpec,
+  SceneObject,
+  Vec3,
+  WorkspaceKind,
+} from '../types/scene';
+import { ATMOSPHERE_MOODS } from '../scene/packagingPresets';
 
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
 export type CameraPreset = 'top' | 'front' | 'back' | 'left' | 'right' | 'iso';
@@ -54,6 +62,7 @@ interface Viewport3DProps {
   cleanPreview?: boolean;
   cameraFov?: number;
   lighting?: LightingStudioSpec;
+  background?: SceneBackgroundSpec;
   focusRequest: { targetId: string | 'all'; seq: number } | null;
   assetStore: AssetStore;
   assetVersion: number;
@@ -140,6 +149,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     cleanPreview = false,
     cameraFov = 45,
     lighting,
+    background,
     focusRequest,
     assetStore,
     assetVersion,
@@ -1166,6 +1176,57 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const rRad = THREE.MathUtils.degToRad(lighting.rim.angleDeg);
     rim.position.set(Math.sin(rRad) * radius, lighting.rim.elevation * (isPackaging ? 1 : 9), Math.cos(rRad) * radius);
   }, [lighting, workspace]);
+
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    if (!background || background.backdropMode === 'transparent') {
+      if (scene.background instanceof THREE.Texture) scene.background.dispose();
+      scene.background = null;
+      return;
+    }
+    if (background.backdropMode === 'solid') {
+      if (scene.background instanceof THREE.Texture) scene.background.dispose();
+      scene.background = new THREE.Color(background.solidColor ?? '#f8fafc');
+      return;
+    }
+    if (background.backdropMode === 'image' && background.imageAssetRef) {
+      const url = assetStore.getObjectUrl(background.imageAssetRef);
+      if (url) {
+        textureLoaderRef.current.load(url, (tex) => {
+          tex.colorSpace = THREE.SRGBColorSpace;
+          if (scene.background instanceof THREE.Texture) scene.background.dispose();
+          scene.background = tex;
+        });
+        return;
+      }
+    }
+    // Mood or Gradient backdrop
+    const moodCfg = ATMOSPHERE_MOODS[background.mood ?? 'clean-white'];
+    const top =
+      background.backdropMode === 'gradient'
+        ? (background.gradientTop ?? '#ffffff')
+        : moodCfg.bgTop;
+    const bottom =
+      background.backdropMode === 'gradient'
+        ? (background.gradientBottom ?? '#e2e8f0')
+        : moodCfg.bgBottom;
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createLinearGradient(0, 0, 0, 256);
+      grad.addColorStop(0, top);
+      grad.addColorStop(1, bottom);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 16, 256);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    if (scene.background instanceof THREE.Texture) scene.background.dispose();
+    scene.background = tex;
+  }, [background, assetStore, assetVersion]);
 
   useEffect(() => {
     if (!focusRequest) return;

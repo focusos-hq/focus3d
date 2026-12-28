@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { addArtworkOverlaysAsync } from '../assets/artworkOverlay';
 import { buildCookieContentsInstancedMesh } from '../scene/cookieContents';
+import { ATMOSPHERE_MOODS } from '../scene/packagingPresets';
 import type { AssetStore } from '../assets/assetStore';
 import type { CameraPose } from '../components/Viewport3D';
 import type { AspectRatioPreset, SceneObject, SceneState } from '../types/scene';
@@ -11,7 +12,7 @@ export type ExportResolution = 'hd' | '4k' | 'square' | '4:5' | '16:9';
 export type ExportBackground = 'studio' | 'white' | 'transparent';
 export type ExportCameraAngle = 'current' | 'iso' | 'front' | 'top' | 'side';
 export type RenderPreset = 'product-soft' | 'bright-clean' | 'warm' | 'booth-event';
-export type RenderQuality = 'draft' | 'high';
+export type RenderQuality = 'draft' | 'realistic' | 'high';
 export type RenderFloorStyle = 'shadow' | 'solid' | 'none';
 
 export interface RenderPresetConfig {
@@ -159,12 +160,54 @@ export async function renderSceneToPngDataUrl(
   const height = Math.max(240, Math.round(baseSize.height * qualityScale));
 
   const scene = new THREE.Scene();
-  if (options.background === 'studio') {
-    scene.background = new THREE.Color(preset.bgColor);
+  const textureLoader = new THREE.TextureLoader();
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  if (options.background === 'transparent') {
+    scene.background = null;
   } else if (options.background === 'white') {
     scene.background = new THREE.Color('#ffffff');
+  } else if (sceneState.background) {
+    const bg = sceneState.background;
+    if (bg.backdropMode === 'transparent') {
+      scene.background = null;
+    } else if (bg.backdropMode === 'solid') {
+      scene.background = new THREE.Color(bg.solidColor ?? '#f8fafc');
+    } else if (bg.backdropMode === 'image' && bg.imageAssetRef) {
+      const bgUrl = assetStore.getObjectUrl(bg.imageAssetRef);
+      if (bgUrl) {
+        try {
+          const bgTex = await loadTextureAsync(textureLoader, bgUrl);
+          scene.background = bgTex;
+          disposables.push(bgTex);
+        } catch {
+          scene.background = new THREE.Color(preset.bgColor);
+        }
+      } else {
+        scene.background = new THREE.Color(preset.bgColor);
+      }
+    } else {
+      const moodCfg = ATMOSPHERE_MOODS[bg.mood ?? 'clean-white'];
+      const top = bg.backdropMode === 'gradient' ? (bg.gradientTop ?? '#ffffff') : moodCfg.bgTop;
+      const bottom = bg.backdropMode === 'gradient' ? (bg.gradientBottom ?? '#e2e8f0') : moodCfg.bgBottom;
+      const c = document.createElement('canvas');
+      c.width = 16;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        const grad = ctx.createLinearGradient(0, 0, 0, 256);
+        grad.addColorStop(0, top);
+        grad.addColorStop(1, bottom);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 16, 256);
+      }
+      const gradTex = new THREE.CanvasTexture(c);
+      gradTex.colorSpace = THREE.SRGBColorSpace;
+      scene.background = gradTex;
+      disposables.push(gradTex);
+    }
   } else {
-    scene.background = null;
+    scene.background = new THREE.Color(preset.bgColor);
   }
 
   const camera = new THREE.PerspectiveCamera(
@@ -194,7 +237,7 @@ export async function renderSceneToPngDataUrl(
   roomEnv.dispose();
   pmremGenerator.dispose();
 
-  const disposables: Array<{ dispose: () => void }> = [envTarget];
+  disposables.push(envTarget);
 
   const sceneLighting = sceneState.lighting;
   const ambient = new THREE.AmbientLight(
@@ -219,11 +262,12 @@ export async function renderSceneToPngDataUrl(
     Math.cos(angleRad) * lightRadius,
   );
   dirLight.castShadow = true;
-  const shadowMapSize = quality === 'high' ? 2048 : 1024;
+  const shadowMapSize = quality === 'high' ? 4096 : quality === 'realistic' ? 2048 : 1024;
   dirLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
   dirLight.shadow.radius =
     options.shadowSoftness ?? sceneLighting?.shadowSoftness ?? preset.shadowSoftness;
-  dirLight.shadow.bias = -0.0004;
+  dirLight.shadow.bias = -0.0002;
+  dirLight.shadow.normalBias = 0.002;
   scene.add(dirLight);
 
   if (sceneLighting?.fill.enabled) {
@@ -303,7 +347,6 @@ export async function renderSceneToPngDataUrl(
   }
 
   const gltfLoader = new GLTFLoader();
-  const textureLoader = new THREE.TextureLoader();
   const productBox = new THREE.Box3();
 
   for (const obj of sceneState.objects) {
@@ -369,31 +412,35 @@ export async function renderSceneToPngDataUrl(
       }
     }
     const finish = obj.finish ?? 'matte';
-    const mat =
-      finish === 'clear'
-        ? new THREE.MeshPhysicalMaterial({
-            color: tex ? '#ffffff' : obj.color,
-            map: tex,
-            roughness: 0.08,
-            metalness: 0.0,
-            ior: 1.49,
-            reflectivity: 0.9,
-            clearcoat: 1.0,
-            clearcoatRoughness: 0.06,
-            envMapIntensity: quality === 'high' ? 1.45 : 1.0,
-            transparent: true,
-            opacity: 0.36,
-            depthWrite: false,
-          })
-        : new THREE.MeshPhysicalMaterial({
-            color: tex ? '#ffffff' : obj.color,
-            map: tex,
-            roughness: finish === 'glossy' ? 0.16 : 0.72,
-            metalness: finish === 'glossy' ? 0.1 : 0.04,
-            clearcoat: finish === 'glossy' ? 0.65 : 0.0,
-            clearcoatRoughness: 0.12,
-            envMapIntensity: finish === 'glossy' ? 1.15 : 0.75,
-          });
+    const isClear = finish === 'clear';
+    const usePhysicalGlass = isClear && quality !== 'draft';
+    const mat = isClear
+      ? new THREE.MeshPhysicalMaterial({
+          color: tex ? '#ffffff' : obj.color,
+          map: tex,
+          roughness: 0.05,
+          metalness: 0.0,
+          ior: 1.49,
+          reflectivity: 0.95,
+          specularIntensity: 1.0,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.04,
+          transmission: usePhysicalGlass ? 0.88 : 0.0,
+          thickness: 0.003,
+          envMapIntensity: quality === 'high' ? 1.45 : 1.25,
+          transparent: !usePhysicalGlass,
+          opacity: usePhysicalGlass ? 1.0 : 0.34,
+          depthWrite: usePhysicalGlass,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          color: tex ? '#ffffff' : obj.color,
+          map: tex,
+          roughness: finish === 'glossy' ? 0.14 : 0.72,
+          metalness: finish === 'glossy' ? 0.08 : 0.04,
+          clearcoat: finish === 'glossy' ? 0.7 : 0.0,
+          clearcoatRoughness: 0.1,
+          envMapIntensity: finish === 'glossy' ? 1.2 : 0.75,
+        });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(obj.position.x, obj.position.y, obj.position.z);
     mesh.rotation.set(

@@ -171,6 +171,7 @@ export function ArtworkInspector({
     const hasImage = Boolean(spec?.assetRef);
     const thumbUrl = spec?.assetRef ? assetStore.getObjectUrl(spec.assetRef) : undefined;
     const heightRatio = spec?.heightRatio ?? 0.72;
+    const coverageDeg = slot === 'body' ? (spec?.coverageDeg ?? 360) : 360;
     const opacityPct = Math.round((spec?.opacity ?? 1) * 100);
     const scaleX = spec?.scaleX ?? 1;
     const scaleY = spec?.scaleY ?? 1;
@@ -178,7 +179,7 @@ export function ArtworkInspector({
     const lockAspect = spec?.lockAspect !== false;
     const offX = spec?.offsetX ?? 0;
     const offY = spec?.offsetY ?? 0;
-    const dims = getSlotDimensionsMm(object, slot, heightRatio);
+    const dims = getSlotDimensionsMm(object, slot, heightRatio, coverageDeg);
     const isHighlighted = activeSlot === slot;
     const isOutOfBounds =
       hasImage &&
@@ -234,35 +235,77 @@ export function ArtworkInspector({
 
         {/* Label Area Bounds (separate from Artwork Transform) */}
         {slot === 'body' && (
-          <div className="floor-inputs" style={{ marginTop: 6 }}>
-            <label className="axis-field">
-              <span>LABEL H (%)</span>
-              <input
-                type="number"
-                min={10}
-                max={100}
-                step={5}
-                disabled={disabled}
-                value={Math.round(heightRatio * 100)}
-                onChange={(e) => {
-                  const pct = Math.min(100, Math.max(10, Number(e.target.value) || 72));
-                  onUpdateSlot(slot, { heightRatio: pct / 100 });
-                }}
-              />
-            </label>
-            <label className="axis-field">
-              <span>SEAM (°)</span>
-              <input
-                type="number"
-                step={15}
-                disabled={disabled}
-                value={spec?.seamDeg ?? 0}
-                onChange={(e) =>
-                  onUpdateSlot(slot, { seamDeg: Number(e.target.value) || 0 })
-                }
-              />
-            </label>
-          </div>
+          <>
+            {object.kind === 'cylinder' && (
+              <div style={{ marginTop: 6 }}>
+                <div className="opacity-header" style={{ marginBottom: 4 }}>
+                  <span>LABEL COVERAGE ({Math.round(coverageDeg)}°)</span>
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      { label: 'Front 90°', deg: 90 },
+                      { label: 'Half 180°', deg: 180 },
+                      { label: 'Full 360°', deg: 360 },
+                    ] as const
+                  ).map((preset) => (
+                    <button
+                      key={preset.deg}
+                      type="button"
+                      className={`mini-action-btn ${Math.round(coverageDeg) === preset.deg ? 'is-active' : ''}`}
+                      disabled={disabled}
+                      onClick={() => onUpdateSlot(slot, { coverageDeg: preset.deg })}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  <input
+                    type="number"
+                    min={15}
+                    max={360}
+                    step={15}
+                    disabled={disabled}
+                    value={Math.round(coverageDeg)}
+                    className="opacity-num-input"
+                    aria-label="Custom Coverage Angle"
+                    onChange={(e) => {
+                      const deg = Math.min(360, Math.max(15, Number(e.target.value) || 360));
+                      onUpdateSlot(slot, { coverageDeg: deg });
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+            <div className="floor-inputs" style={{ marginTop: 6 }}>
+              <label className="axis-field">
+                <span>LABEL H (%)</span>
+                <input
+                  type="number"
+                  min={10}
+                  max={100}
+                  step={5}
+                  disabled={disabled}
+                  value={Math.round(heightRatio * 100)}
+                  onChange={(e) => {
+                    const pct = Math.min(100, Math.max(10, Number(e.target.value) || 72));
+                    onUpdateSlot(slot, { heightRatio: pct / 100 });
+                  }}
+                />
+              </label>
+              <label className="axis-field">
+                <span>SEAM / FRONT (°)</span>
+                <input
+                  type="number"
+                  step={15}
+                  disabled={disabled}
+                  value={spec?.seamDeg ?? 0}
+                  onChange={(e) =>
+                    onUpdateSlot(slot, { seamDeg: Number(e.target.value) || 0 })
+                  }
+                />
+              </label>
+            </div>
+          </>
         )}
 
         {hasImage && spec && (

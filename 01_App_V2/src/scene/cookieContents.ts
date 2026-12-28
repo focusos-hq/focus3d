@@ -48,6 +48,18 @@ function getCookieTexture(): THREE.CanvasTexture {
       }
       ctx.stroke();
     }
+
+    // Subtle dark baked chip / cranberry flecks (V2-069 photorealistic detail)
+    for (let i = 0; i < 18; i++) {
+      const cx = rand() * size;
+      const cy = rand() * size;
+      const rx = 3.5 + rand() * 4.5;
+      const ry = 2.8 + rand() * 3.8;
+      ctx.fillStyle = 'rgba(95, 75, 65, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -145,7 +157,9 @@ export function buildCookieContentsInstancedMesh(
   const mat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     map: tex,
-    roughness: 0.84,
+    bumpMap: tex,
+    bumpScale: 0.0018,
+    roughness: 0.82,
     metalness: 0.02,
   });
 

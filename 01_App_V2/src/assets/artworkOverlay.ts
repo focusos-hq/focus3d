@@ -162,15 +162,30 @@ function buildOverlayGeometry(
   kind: SceneObject['kind'],
   heightRatio: number,
   radiusOffset = 0,
+  coverageDeg = 360,
 ): THREE.BufferGeometry {
   if (slot === 'lid') {
     return kind === 'cylinder'
       ? new THREE.CircleGeometry(0.49, 48)
       : new THREE.PlaneGeometry(0.96, 0.96);
   }
-  return kind === 'cylinder'
-    ? new THREE.CylinderGeometry(0.504 + radiusOffset, 0.504 + radiusOffset, heightRatio, 48, 1, true)
-    : new THREE.PlaneGeometry(0.96, heightRatio);
+  if (kind === 'cylinder') {
+    const clampedDeg = Math.min(360, Math.max(1, coverageDeg));
+    const thetaLength = THREE.MathUtils.degToRad(clampedDeg);
+    const thetaStart = -thetaLength / 2;
+    const radialSegs = Math.max(12, Math.round((48 * clampedDeg) / 360));
+    return new THREE.CylinderGeometry(
+      0.504 + radiusOffset,
+      0.504 + radiusOffset,
+      heightRatio,
+      radialSegs,
+      1,
+      true,
+      thetaStart,
+      thetaLength,
+    );
+  }
+  return new THREE.PlaneGeometry(0.96, heightRatio);
 }
 
 function positionOverlayMesh(
@@ -213,8 +228,9 @@ function buildOverlayMesh(
 ): THREE.Mesh {
   applySlotTransformToTexture(tex, spec);
   const heightRatio = Math.min(1, Math.max(0.1, spec.heightRatio ?? 0.72));
+  const coverageDeg = slot === 'body' ? (spec.coverageDeg ?? 360) : 360;
   const slotOpacity = THREE.MathUtils.clamp(spec.opacity ?? 1, 0, 1);
-  const geo = buildOverlayGeometry(slot, kind, heightRatio);
+  const geo = buildOverlayGeometry(slot, kind, heightRatio, 0, coverageDeg);
   const isClearBack = !spec.backMode || spec.backMode === 'clear';
 
   const mat = new THREE.MeshStandardMaterial({
@@ -261,8 +277,9 @@ function buildBackingMesh(
   if (!mode || mode === 'clear') return null;
 
   const heightRatio = Math.min(1, Math.max(0.1, spec.heightRatio ?? 0.72));
+  const coverageDeg = slot === 'body' ? (spec.coverageDeg ?? 360) : 360;
   const backOpacity = THREE.MathUtils.clamp(spec.backOpacity ?? 1, 0, 1);
-  const geo = buildOverlayGeometry(slot, kind, heightRatio, -0.0012);
+  const geo = buildOverlayGeometry(slot, kind, heightRatio, -0.0012, coverageDeg);
 
   if (backTex && mode === 'image') {
     applyBackTransformToTexture(backTex, spec);
@@ -311,9 +328,10 @@ function buildGuideMesh(
   guideOpacity = 0.4,
 ): THREE.Mesh {
   const heightRatio = Math.min(1, Math.max(0.1, spec?.heightRatio ?? 0.72));
-  const dims = getSlotDimensionsMm(obj, slot, heightRatio);
+  const coverageDeg = slot === 'body' ? (spec?.coverageDeg ?? 360) : 360;
+  const dims = getSlotDimensionsMm(obj, slot, heightRatio, coverageDeg);
   const tex = createGuideTexture(slot, dims.label);
-  const geo = buildOverlayGeometry(slot, obj.kind, heightRatio);
+  const geo = buildOverlayGeometry(slot, obj.kind, heightRatio, 0, coverageDeg);
   const clampedGuideOpacity = THREE.MathUtils.clamp(guideOpacity, 0, 1);
 
   const mat = new THREE.MeshStandardMaterial({
@@ -357,7 +375,7 @@ export function syncArtworkOverlays(
   guideOptions: ArtworkGuideOptions = { showGuide: false },
 ): void {
   const bodyGeomKey = obj.artworks?.body
-    ? `${obj.artworks.body.assetRef}|${obj.artworks.body.heightRatio ?? 0.72}|${obj.artworks.body.backMode ?? ''}|${obj.artworks.body.backAssetRef ?? ''}`
+    ? `${obj.artworks.body.assetRef}|${obj.artworks.body.heightRatio ?? 0.72}|${obj.artworks.body.coverageDeg ?? 360}|${obj.artworks.body.backMode ?? ''}|${obj.artworks.body.backAssetRef ?? ''}`
     : '';
   const lidGeomKey = obj.artworks?.lid
     ? `${obj.artworks.lid.assetRef}|${obj.artworks.lid.heightRatio ?? 0.72}|${obj.artworks.lid.backMode ?? ''}|${obj.artworks.lid.backAssetRef ?? ''}`
