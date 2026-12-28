@@ -90,7 +90,9 @@ export async function clearActiveDraft(): Promise<void> {
 }
 
 export async function saveLocalAssetBlob(ref: AssetRef, blob: Blob): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
+  if (typeof indexedDB === 'undefined') {
+    throw new Error('IndexedDB is unavailable in this browser');
+  }
   const db = await openDraftDb();
   const record: LocalAssetRecord = {
     assetId: ref.assetId,
