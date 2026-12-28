@@ -7,6 +7,7 @@ interface ShortcutModalProps {
 
 const SHORTCUTS = [
   { key: 'V', desc: 'Select tool (เลือกวัตถุ)' },
+  { key: 'B / Shift+Drag', desc: 'Box Select (ลากเมาส์คลุมเลือกหลายชิ้น)' },
   { key: 'W', desc: 'Move gizmo (ย้ายตำแหน่ง)' },
   { key: 'E', desc: 'Rotate gizmo (หมุนวัตถุ)' },
   { key: 'R', desc: 'Scale gizmo (ปรับขนาด)' },

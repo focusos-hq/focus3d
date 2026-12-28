@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -42,7 +42,9 @@ interface Viewport3DProps {
   floor: FloorSpec;
   objects: SceneObject[];
   selectedId: string | null;
+  selectedIds?: string[];
   gizmoMode: GizmoMode;
+  boxSelectMode?: boolean;
   snapEnabled: boolean;
   gridVisible?: boolean;
   floorVisible?: boolean;
@@ -56,6 +58,7 @@ interface Viewport3DProps {
   assetStore: AssetStore;
   assetVersion: number;
   onSelect: (id: string | null, additive?: boolean) => void;
+  onSelectMany?: (ids: string[], additive?: boolean) => void;
   onArtworkSlotClick?: (id: string, slot: 'body' | 'lid') => void;
   onObjectContextMenu?: (id: string, clientX: number, clientY: number) => void;
   onFocusObject?: (id: string) => void;
@@ -125,7 +128,9 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     floor,
     objects,
     selectedId,
+    selectedIds = [],
     gizmoMode,
+    boxSelectMode = false,
     snapEnabled,
     gridVisible = true,
     floorVisible = true,
@@ -139,6 +144,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     assetStore,
     assetVersion,
     onSelect,
+    onSelectMany,
     onArtworkSlotClick,
     onObjectContextMenu,
     onFocusObject,
@@ -167,6 +173,17 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
   const rimLightRef = useRef<THREE.DirectionalLight | null>(null);
   const selectionBoxRef = useRef<THREE.BoxHelper | null>(null);
+  const multiBoxHelpersRef = useRef<THREE.BoxHelper[]>([]);
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const boxSelectModeRef = useRef(boxSelectMode);
+  boxSelectModeRef.current = boxSelectMode;
+  const onSelectManyRef = useRef(onSelectMany);
+  onSelectManyRef.current = onSelectMany;
   const isGizmoDraggingRef = useRef(false);
   const pendingFocusIdRef = useRef<string | null>(null);
   const camPastRef = useRef<CameraPose[]>([]);
@@ -581,12 +598,91 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let pointerDownPos = { x: 0, y: 0 };
+    let isMarqueeDragging = false;
+    let marqueeStart = { x: 0, y: 0 };
 
     const handlePointerDown = (e: PointerEvent) => {
       pointerDownPos = { x: e.clientX, y: e.clientY };
+      if (e.button === 0 && !isGizmoDraggingRef.current && (boxSelectModeRef.current || e.shiftKey)) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        isMarqueeDragging = true;
+        marqueeStart = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        controls.enabled = false;
+        setMarqueeRect({ left: marqueeStart.x, top: marqueeStart.y, width: 0, height: 0 });
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!isMarqueeDragging) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      const curX = Math.min(rect.width, Math.max(0, e.clientX - rect.left));
+      const curY = Math.min(rect.height, Math.max(0, e.clientY - rect.top));
+      setMarqueeRect({
+        left: Math.min(marqueeStart.x, curX),
+        top: Math.min(marqueeStart.y, curY),
+        width: Math.abs(curX - marqueeStart.x),
+        height: Math.abs(curY - marqueeStart.y),
+      });
     };
 
     const handlePointerUp = (e: PointerEvent) => {
+      if (isMarqueeDragging) {
+        isMarqueeDragging = false;
+        controls.enabled = true;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const curX = Math.min(rect.width, Math.max(0, e.clientX - rect.left));
+        const curY = Math.min(rect.height, Math.max(0, e.clientY - rect.top));
+        const minX = Math.min(marqueeStart.x, curX);
+        const maxX = Math.max(marqueeStart.x, curX);
+        const minY = Math.min(marqueeStart.y, curY);
+        const maxY = Math.max(marqueeStart.y, curY);
+        setMarqueeRect(null);
+
+        if (maxX - minX > 5 || maxY - minY > 5) {
+          const cam = activeCameraRef.current ?? camera;
+          cam.updateMatrixWorld();
+          const matched: string[] = [];
+          const box = new THREE.Box3();
+          const corner = new THREE.Vector3();
+
+          for (const [objId, obj3d] of objectMapRef.current.entries()) {
+            if (!obj3d.visible) continue;
+            box.setFromObject(obj3d);
+            if (box.isEmpty()) continue;
+
+            let objMinX = Infinity;
+            let objMaxX = -Infinity;
+            let objMinY = Infinity;
+            let objMaxY = -Infinity;
+            let anyInFront = false;
+
+            const xs = [box.min.x, box.max.x];
+            const ys = [box.min.y, box.max.y];
+            const zs = [box.min.z, box.max.z];
+            for (const x of xs) {
+              for (const y of ys) {
+                for (const z of zs) {
+                  corner.set(x, y, z).project(cam);
+                  if (corner.z <= 1) anyInFront = true;
+                  const sx = ((corner.x + 1) / 2) * rect.width;
+                  const sy = ((-corner.y + 1) / 2) * rect.height;
+                  objMinX = Math.min(objMinX, sx);
+                  objMaxX = Math.max(objMaxX, sx);
+                  objMinY = Math.min(objMinY, sy);
+                  objMaxY = Math.max(objMaxY, sy);
+                }
+              }
+            }
+
+            if (anyInFront && objMaxX >= minX && objMinX <= maxX && objMaxY >= minY && objMinY <= maxY) {
+              matched.push(objId);
+            }
+          }
+          onSelectManyRef.current?.(matched, e.shiftKey);
+          return;
+        }
+      }
+
       if (e.button !== 0 || isGizmoDraggingRef.current) return;
       const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
       if (dist > 5) return;
@@ -653,7 +749,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     };
 
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
-    renderer.domElement.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
     renderer.domElement.addEventListener('dblclick', handleDoubleClick);
     renderer.domElement.addEventListener('contextmenu', handleContextMenu);
 
@@ -709,7 +806,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       transform.detach();
       transform.dispose();
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
-      renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
       renderer.domElement.removeEventListener('dblclick', handleDoubleClick);
       renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
       controls.dispose();
@@ -967,6 +1065,24 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       selectionBoxRef.current.dispose();
       selectionBoxRef.current = null;
     }
+    for (const h of multiBoxHelpersRef.current) {
+      scene.remove(h);
+      h.dispose();
+    }
+    multiBoxHelpersRef.current = [];
+
+    if (!cleanPreview && selectedIds.length > 1) {
+      for (const sid of selectedIds) {
+        if (sid === selectedId) continue;
+        const mTarget = objectMapRef.current.get(sid);
+        const mObj = objects.find((o) => o.id === sid);
+        if (mTarget && mObj && mObj.visible !== false) {
+          const mHelper = new THREE.BoxHelper(mTarget, 0x6353f1);
+          scene.add(mHelper);
+          multiBoxHelpersRef.current.push(mHelper);
+        }
+      }
+    }
 
     const selectedObj = selectedId ? objects.find((o) => o.id === selectedId) : undefined;
     const target = selectedId ? objectMapRef.current.get(selectedId) : undefined;
@@ -989,7 +1105,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     } else {
       transform.detach();
     }
-  }, [objects, selectedId, gizmoMode, snapEnabled, cleanPreview, artworkGuideVisible, guideOpacity, forceGuideOverArtwork, assetStore, assetVersion, workspace]);
+  }, [objects, selectedId, selectedIds, gizmoMode, snapEnabled, cleanPreview, artworkGuideVisible, guideOpacity, forceGuideOverArtwork, assetStore, assetVersion, workspace]);
 
   useEffect(() => {
     if (gridRef.current) {
@@ -1056,5 +1172,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     frameTarget(focusRequest.targetId);
   }, [focusRequest]);
 
-  return <div ref={containerRef} className="viewport-canvas" />;
+  return (
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+      <div ref={containerRef} className="viewport-canvas" />
+      {marqueeRect && <div className="marquee-box" style={marqueeRect} />}
+    </div>
+  );
 });
