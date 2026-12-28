@@ -17,6 +17,7 @@ import {
   Grid,
   Group,
   HelpCircle,
+  History,
   Image as ImageIcon,
   Layers,
   Lock,
@@ -46,6 +47,7 @@ import { ArtworkInspector } from './assets/ArtworkInspector';
 import { AssetStore, isImageAsset, isModelAsset } from './assets/assetStore';
 import { EditorBreadcrumbs } from './components/editor/EditorBreadcrumbs';
 import { LightingStudioPanel } from './components/editor/LightingStudioPanel';
+import { RevisionModal } from './components/editor/RevisionModal';
 import { ShortcutModal } from './components/editor/ShortcutModal';
 import { UnsavedModal } from './components/editor/UnsavedModal';
 import { ProjectHome } from './components/home/ProjectHome';
@@ -94,7 +96,10 @@ import {
   saveLocalDraft,
   type LocalDraftRecord,
 } from './storage/local/draftDb';
-import { LocalProjectStorageAdapter } from './storage/localProjectStore';
+import {
+  LocalProjectStorageAdapter,
+  type ProjectRevisionSnapshot,
+} from './storage/localProjectStore';
 import type {
   AspectRatioPreset,
   MaterialFinish,
@@ -197,6 +202,8 @@ export function App() {
   const [navIndex, setNavIndex] = useState(0);
   const [unsavedModalOpen, setUnsavedModalOpen] = useState(false);
   const [shortcutOpen, setShortcutOpen] = useState(false);
+  const [revisionModalOpen, setRevisionModalOpen] = useState(false);
+  const [revisions, setRevisions] = useState<ProjectRevisionSnapshot[]>([]);
   const [gridVisible, setGridVisible] = useState(true);
   const [floorVisible, setFloorVisible] = useState(true);
   const [artworkGuideVisible, setArtworkGuideVisible] = useState(true);
@@ -953,6 +960,18 @@ export function App() {
                     : 'Unsaved draft'
                   : 'Synced'}
               </div>
+              <button
+                type="button"
+                className="header-btn"
+                onClick={() => {
+                  setRevisions(storageRef.current.listRevisions(scene.projectId));
+                  setRevisionModalOpen(true);
+                }}
+                title="Revision History & Backup"
+              >
+                <History size={14} />
+                <span>History</span>
+              </button>
               <button
                 type="button"
                 className="header-btn"
@@ -2274,6 +2293,34 @@ export function App() {
       </div>
 
       <ShortcutModal open={shortcutOpen} onClose={() => setShortcutOpen(false)} />
+      <RevisionModal
+        open={revisionModalOpen}
+        projectName={scene.projectName}
+        revisions={revisions}
+        isReadOnly={isReadOnly}
+        onClose={() => setRevisionModalOpen(false)}
+        onDownloadJson={(snap) => {
+          const json = serializeSceneJson(snap.scene);
+          const blob = new Blob([json], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${(snap.projectName || 'focus3d').replace(/[^\w\s-]/g, '').trim()}-v${snap.revision}.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }}
+        onRestore={(snap) => {
+          if (isReadOnly) return;
+          void storageRef.current
+            .restoreRevisionAsNew(scene.projectId, snap.revisionId)
+            .then((restored) => {
+              commitScene(() => restored, `Restore v${snap.revision}`);
+              setIsDirty(false);
+              setRevisions(storageRef.current.listRevisions(scene.projectId));
+              setRevisionModalOpen(false);
+            });
+        }}
+      />
       <UnsavedModal
         open={unsavedModalOpen}
         projectName={scene.projectName}

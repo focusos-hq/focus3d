@@ -9,6 +9,44 @@ export interface StoredProjectMeta extends ProjectSummary {
 
 const META_KEY = 'focus3d_v2_projects_meta';
 const SCENE_PREFIX = 'focus3d_v2_scene_';
+const REVISIONS_PREFIX = 'focus3d_v2_revisions_';
+const MAX_REVISIONS = 20;
+
+export interface ProjectRevisionSnapshot {
+  revisionId: string;
+  revision: number;
+  savedAt: string;
+  projectName: string;
+  objectCount: number;
+  note?: string;
+  scene: SceneState;
+}
+
+function readRevisions(projectId: string): ProjectRevisionSnapshot[] {
+  try {
+    const raw = localStorage.getItem(REVISIONS_PREFIX + projectId);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ProjectRevisionSnapshot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendRevisionSnapshot(projectId: string, snapshot: ProjectRevisionSnapshot): void {
+  const existing = readRevisions(projectId);
+  const next = [snapshot, ...existing].slice(0, MAX_REVISIONS);
+  try {
+    localStorage.setItem(REVISIONS_PREFIX + projectId, JSON.stringify(next));
+  } catch {
+    // Quota guard: keep fewer revisions if storage is tight
+    try {
+      localStorage.setItem(REVISIONS_PREFIX + projectId, JSON.stringify(next.slice(0, 5)));
+    } catch {
+      // ignore if storage full
+    }
+  }
+}
 
 const SEED_PROJECTS: Array<{ meta: StoredProjectMeta; scene: SceneState }> = [
   {
@@ -176,6 +214,14 @@ export class LocalProjectStorageAdapter implements ProjectStorageAdapter {
     };
 
     localStorage.setItem(SCENE_PREFIX + scene.projectId, JSON.stringify(updatedScene));
+    appendRevisionSnapshot(scene.projectId, {
+      revisionId: `rev-${nextRevision}-${Date.now()}`,
+      revision: nextRevision,
+      savedAt: now,
+      projectName: scene.projectName,
+      objectCount: scene.objects.length,
+      scene: structuredClone(updatedScene),
+    });
 
     if (idx >= 0) {
       list[idx] = {
@@ -196,6 +242,27 @@ export class LocalProjectStorageAdapter implements ProjectStorageAdapter {
     }
     writeMetaList(list);
     return { revision: nextRevision };
+  }
+
+  listRevisions(projectId: string): ProjectRevisionSnapshot[] {
+    return readRevisions(projectId);
+  }
+
+  async restoreRevisionAsNew(projectId: string, revisionId: string): Promise<SceneState> {
+    const revisions = readRevisions(projectId);
+    const target = revisions.find((r) => r.revisionId === revisionId);
+    if (!target) {
+      throw new Error('ไม่พบเวอร์ชันที่ต้องการกู้คืน');
+    }
+    const list = readMetaList();
+    const meta = list.find((m) => m.projectId === projectId);
+    const currentRevision = meta?.revision ?? target.revision;
+    const restoredScene: SceneState = {
+      ...structuredClone(target.scene),
+      projectId,
+    };
+    const { revision } = await this.saveProject(restoredScene, currentRevision);
+    return { ...restoredScene, revision };
   }
 
   async createProject(name: string, workspace: WorkspaceKind = 'booth'): Promise<SceneState> {
