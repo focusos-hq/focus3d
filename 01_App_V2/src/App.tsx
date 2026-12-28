@@ -100,13 +100,16 @@ import {
   LocalProjectStorageAdapter,
   type ProjectRevisionSnapshot,
 } from './storage/localProjectStore';
-import type {
-  AspectRatioPreset,
-  MaterialFinish,
-  PrimitiveKind,
-  SavedCameraView,
-  SceneObject,
-  SceneState,
+import {
+  COOKIE_FLAVOR_COLORS,
+  type AspectRatioPreset,
+  type CookieFillLevel,
+  type CookieFlavorKind,
+  type MaterialFinish,
+  type PrimitiveKind,
+  type SavedCameraView,
+  type SceneObject,
+  type SceneState,
 } from './types/scene';
 
 type WorkspaceMode = 'projects' | 'editor' | 'plan2d' | 'export';
@@ -1227,6 +1230,15 @@ export function App() {
                     <Cylinder size={16} />
                     <span>HC8010</span>
                   </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    disabled={isReadOnly}
+                    onClick={() => addPackagingPreset('hc8010-filled')}
+                  >
+                    <Sparkles size={16} />
+                    <span>HC8010 Filled</span>
+                  </button>
                 </div>
               ) : (
                 <div className="tool-grid">
@@ -2041,7 +2053,96 @@ export function App() {
                   />
                 </label>
 
-                {selectedObject.kind !== 'model' && (
+                {selectedObject.contents && (
+                  <div className="artwork-slot-card" style={{ marginBottom: 10 }}>
+                    <div className="panel-title" style={{ marginBottom: 8 }}>
+                      Cookie Contents (400ml)
+                    </div>
+                    <label className="field">
+                      <span>Fill Level</span>
+                      <select
+                        className="sort-select"
+                        disabled={Boolean(selectedObject.locked) || isReadOnly}
+                        value={selectedObject.contents.fillLevel}
+                        onChange={(e) =>
+                          updateSelected((obj) => ({
+                            ...obj,
+                            contents: {
+                              ...(obj.contents ?? { fillLevel: 'filled', flavor: 'golden' }),
+                              fillLevel: e.target.value as CookieFillLevel,
+                            },
+                          }))
+                        }
+                      >
+                        <option value="filled">Filled (เต็มกระปุก)</option>
+                        <option value="half">Half (ครึ่งกระปุก)</option>
+                        <option value="empty">Empty (ว่าง)</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>Cookie Flavor</span>
+                      <select
+                        className="sort-select"
+                        disabled={Boolean(selectedObject.locked) || isReadOnly}
+                        value={selectedObject.contents.flavor}
+                        onChange={(e) => {
+                          const fl = e.target.value as CookieFlavorKind;
+                          updateSelected((obj) => ({
+                            ...obj,
+                            color:
+                              fl === 'custom'
+                                ? (obj.contents?.customColor ?? '#d59b52')
+                                : fl === 'mixed'
+                                  ? COOKIE_FLAVOR_COLORS.golden.hex
+                                  : COOKIE_FLAVOR_COLORS[fl].hex,
+                            contents: {
+                              ...(obj.contents ?? { fillLevel: 'filled', flavor: 'golden' }),
+                              flavor: fl,
+                            },
+                          }));
+                        }}
+                      >
+                        <option value="golden">Original / Golden</option>
+                        <option value="cocoa">Cocoa / Dark Brown</option>
+                        <option value="red-velvet">Red Velvet (แดงน้ำตาล)</option>
+                        <option value="custom">Custom Color</option>
+                        <option value="mixed">Mixed (คละรส)</option>
+                      </select>
+                    </label>
+                    {selectedObject.contents.flavor === 'custom' && (
+                      <label className="field">
+                        <span>Custom Cookie Color</span>
+                        <input
+                          type="color"
+                          disabled={Boolean(selectedObject.locked) || isReadOnly}
+                          value={selectedObject.contents.customColor ?? '#d59b52'}
+                          onChange={(e) => {
+                            const hex = e.target.value;
+                            setScene((prev) => ({
+                              ...prev,
+                              objects: prev.objects.map((o) =>
+                                o.id === selectedObject.id
+                                  ? {
+                                      ...o,
+                                      color: hex,
+                                      contents: {
+                                        ...(o.contents ?? { fillLevel: 'filled', flavor: 'custom' }),
+                                        flavor: 'custom',
+                                        customColor: hex,
+                                      },
+                                    }
+                                  : o,
+                              ),
+                            }));
+                            setIsDirty(true);
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+
+                {selectedObject.kind !== 'model' && !selectedObject.contents && (
                   <>
                     <label className="field">
                       <span>Color</span>
@@ -2109,6 +2210,35 @@ export function App() {
                                   ...prevSlot,
                                   assetRef: assetRef.assetId,
                                   aspectRatio,
+                                  backMode: prevSlot?.backMode ?? 'white',
+                                },
+                              },
+                            };
+                          }),
+                        }));
+                      }}
+                      onAssignBackSlot={async (slot, file) => {
+                        const { assetRef } = await assetStoreRef.current.importFile(
+                          file,
+                          scene.assets,
+                        );
+                        setAssetVersion((v) => v + 1);
+                        commitScene((prev) => ({
+                          ...prev,
+                          assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
+                            ? prev.assets
+                            : [...prev.assets, assetRef],
+                          objects: prev.objects.map((obj) => {
+                            if (obj.id !== selectedObject.id) return obj;
+                            const prevSlot = obj.artworks?.[slot];
+                            return {
+                              ...obj,
+                              artworks: {
+                                ...obj.artworks,
+                                [slot]: {
+                                  ...(prevSlot ?? { assetRef: '' }),
+                                  backMode: 'image',
+                                  backAssetRef: assetRef.assetId,
                                 },
                               },
                             };

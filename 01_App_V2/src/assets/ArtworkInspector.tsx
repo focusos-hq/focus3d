@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { AssetStore } from './assetStore';
 import { getSlotDimensionsMm } from './artworkMath';
-import type { ArtworkFitMode, ArtworkSlotSpec, SceneObject } from '../types/scene';
+import type { ArtworkBackMode, ArtworkFitMode, ArtworkSlotSpec, SceneObject } from '../types/scene';
 
 interface ArtworkInspectorProps {
   object: SceneObject;
@@ -31,6 +31,10 @@ interface ArtworkInspectorProps {
     slot: 'body' | 'lid',
     file: File,
     aspectRatio: number,
+  ) => Promise<void>;
+  onAssignBackSlot?: (
+    slot: 'body' | 'lid',
+    file: File,
   ) => Promise<void>;
   onUpdateSlot: (slot: 'body' | 'lid', patch: Partial<ArtworkSlotSpec>) => void;
   onPreviewSlot?: (slot: 'body' | 'lid', patch: Partial<ArtworkSlotSpec>) => void;
@@ -67,6 +71,7 @@ export function ArtworkInspector({
   onGuideOpacityChange,
   onToggleForceGuide,
   onAssignSlot,
+  onAssignBackSlot,
   onUpdateSlot,
   onPreviewSlot,
   onSlotDragStart,
@@ -75,6 +80,8 @@ export function ArtworkInspector({
 }: ArtworkInspectorProps) {
   const bodyInputRef = useRef<HTMLInputElement | null>(null);
   const lidInputRef = useRef<HTMLInputElement | null>(null);
+  const backBodyInputRef = useRef<HTMLInputElement | null>(null);
+  const backLidInputRef = useRef<HTMLInputElement | null>(null);
   const [ratioWarning, setRatioWarning] = useState<string | null>(null);
 
   const handleFilePick = async (
@@ -158,6 +165,7 @@ export function ArtworkInspector({
     slot: 'body' | 'lid',
     title: string,
     inputRef: React.RefObject<HTMLInputElement>,
+    backInputRef: React.RefObject<HTMLInputElement>,
   ) => {
     const spec = artworks?.[slot];
     const hasImage = Boolean(spec?.assetRef);
@@ -502,6 +510,116 @@ export function ArtworkInspector({
                 </label>
               )}
             </div>
+
+            {/* V2-064: Back / Backing Mode (White / Solid / Clear / Custom Image) */}
+            <div className="spec-divider" style={{ margin: '10px 0 8px' }} />
+            <input
+              ref={backInputRef}
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp"
+              style={{ display: 'none' }}
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (!f || !onAssignBackSlot) return;
+                await onAssignBackSlot(slot, f);
+              }}
+            />
+            <div className="floor-inputs">
+              <label className="axis-field">
+                <span>BACKING / ด้านหลัง</span>
+                <select
+                  className="sort-select"
+                  style={{ padding: '4px 6px', fontSize: 11 }}
+                  disabled={disabled}
+                  value={spec.backMode ?? 'clear'}
+                  onChange={(e) =>
+                    onUpdateSlot(slot, {
+                      backMode: e.target.value as ArtworkBackMode,
+                    })
+                  }
+                >
+                  <option value="white">White (ฉลากขาว)</option>
+                  <option value="solid">Solid Color</option>
+                  <option value="clear">Clear (สติ๊กเกอร์ใส)</option>
+                  <option value="image">Custom Image</option>
+                </select>
+              </label>
+              {spec.backMode === 'solid' && (
+                <label className="axis-field">
+                  <span>BACK COLOR</span>
+                  <input
+                    type="color"
+                    disabled={disabled}
+                    value={spec.backColor ?? '#ffffff'}
+                    onChange={(e) => onUpdateSlot(slot, { backColor: e.target.value })}
+                    style={{ height: 28, padding: 2 }}
+                  />
+                </label>
+              )}
+              {spec.backMode === 'image' && (
+                <div className="axis-field" style={{ justifyContent: 'flex-end' }}>
+                  <span>BACK IMAGE</span>
+                  <button
+                    type="button"
+                    className="mini-action-btn"
+                    disabled={disabled}
+                    onClick={() => backInputRef.current?.click()}
+                  >
+                    {spec.backAssetRef ? 'Replace' : 'Upload'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {spec.backMode && spec.backMode !== 'clear' && (
+              <div className="opacity-control" style={{ marginTop: 6 }}>
+                <div className="opacity-header">
+                  <span>BACK OPACITY ({Math.round((spec.backOpacity ?? 1) * 100)}%)</span>
+                  <button
+                    type="button"
+                    className="mini-action-btn"
+                    disabled={disabled || Math.round((spec.backOpacity ?? 1) * 100) === 100}
+                    onClick={() => onUpdateSlot(slot, { backOpacity: 1 })}
+                  >
+                    100%
+                  </button>
+                </div>
+                <div className="opacity-row">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    disabled={disabled}
+                    value={Math.round((spec.backOpacity ?? 1) * 100)}
+                    aria-label={`${title} Backing Opacity`}
+                    onPointerDown={() => onSlotDragStart?.()}
+                    onChange={(e) =>
+                      applyLive(slot, {
+                        backOpacity: Math.min(100, Math.max(0, Number(e.target.value))) / 100,
+                      })
+                    }
+                    onPointerUp={() => onSlotDragEnd?.(`Change ${slot} backing opacity`)}
+                    onKeyUp={() => onSlotDragEnd?.(`Change ${slot} backing opacity`)}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={1}
+                    disabled={disabled}
+                    value={Math.round((spec.backOpacity ?? 1) * 100)}
+                    className="opacity-num-input"
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      const clamped = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 100;
+                      onUpdateSlot(slot, { backOpacity: clamped / 100 });
+                    }}
+                  />
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -578,8 +696,8 @@ export function ArtworkInspector({
           <span>{ratioWarning}</span>
         </div>
       )}
-      {renderSlot('body', 'Body Wrap (ฉลากรอบตัว)', bodyInputRef)}
-      {renderSlot('lid', 'Lid Artwork (ฉลากบนฝา)', lidInputRef)}
+      {renderSlot('body', 'Body Wrap (ฉลากรอบตัว)', bodyInputRef, backBodyInputRef)}
+      {renderSlot('lid', 'Lid Artwork (ฉลากบนฝา)', lidInputRef, backLidInputRef)}
     </div>
   );
 }

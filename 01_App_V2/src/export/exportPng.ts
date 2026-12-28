@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { addArtworkOverlaysAsync } from '../assets/artworkOverlay';
+import { buildCookieContentsInstancedMesh } from '../scene/cookieContents';
 import type { AssetStore } from '../assets/assetStore';
 import type { CameraPose } from '../components/Viewport3D';
 import type { AspectRatioPreset, SceneObject, SceneState } from '../types/scene';
@@ -338,6 +339,23 @@ export async function renderSceneToPngDataUrl(
       } catch {
         // fallback to placeholder box below
       }
+    }
+
+    if (obj.contents) {
+      const group = new THREE.Group();
+      group.position.set(obj.position.x, obj.position.y, obj.position.z);
+      group.rotation.set(
+        THREE.MathUtils.degToRad(obj.rotation.x),
+        THREE.MathUtils.degToRad(obj.rotation.y),
+        THREE.MathUtils.degToRad(obj.rotation.z),
+      );
+      group.scale.set(obj.scale.x, obj.scale.y, obj.scale.z);
+      const inst = buildCookieContentsInstancedMesh(obj.contents);
+      group.add(inst);
+      scene.add(group);
+      productBox.expandByObject(group);
+      disposables.push(inst.material as THREE.Material);
+      continue;
     }
 
     const geo = createPrimitiveGeometry(obj.kind);

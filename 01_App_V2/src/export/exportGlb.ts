@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { addArtworkOverlaysAsync } from '../assets/artworkOverlay';
+import { buildCookieContentsInstancedMesh } from '../scene/cookieContents';
 import type { AssetStore } from '../assets/assetStore';
 import type { SceneObject, SceneState } from '../types/scene';
 
@@ -123,6 +124,38 @@ export async function exportSceneToBlenderGlb(
       } catch {
         // fallback to primitive below
       }
+    }
+
+    if (obj.contents) {
+      const group = new THREE.Group();
+      group.name = obj.name;
+      group.position.set(obj.position.x, obj.position.y, obj.position.z);
+      group.rotation.set(
+        THREE.MathUtils.degToRad(obj.rotation.x),
+        THREE.MathUtils.degToRad(obj.rotation.y),
+        THREE.MathUtils.degToRad(obj.rotation.z),
+      );
+      group.scale.set(obj.scale.x, obj.scale.y, obj.scale.z);
+      const inst = buildCookieContentsInstancedMesh(obj.contents);
+      const m4 = new THREE.Matrix4();
+      const cColor = new THREE.Color();
+      for (let i = 0; i < inst.count; i++) {
+        inst.getMatrixAt(i, m4);
+        if (inst.instanceColor) inst.getColorAt(i, cColor);
+        const cMat = new THREE.MeshStandardMaterial({
+          color: cColor.clone(),
+          roughness: 0.84,
+          metalness: 0.02,
+        });
+        const cookie = new THREE.Mesh(inst.geometry, cMat);
+        cookie.name = `Cookie_${i + 1}`;
+        cookie.applyMatrix4(m4);
+        group.add(cookie);
+        disposables.push(cMat);
+      }
+      (inst.material as THREE.Material).dispose();
+      exportScene.add(group);
+      continue;
     }
 
     const geo = createExportGeometry(obj.kind);
