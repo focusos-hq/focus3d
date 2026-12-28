@@ -14,6 +14,7 @@ const SHORTCUTS = [
   { key: 'Cmd / Ctrl + Z', desc: 'Undo (ย้อนกลับการแก้ไข)' },
   { key: 'Cmd / Ctrl + Shift + Z', desc: 'Redo (ทำซ้ำ)' },
   { key: 'Cmd / Ctrl + D', desc: 'Duplicate selected (ทำสำเนา)' },
+  { key: 'Delete / Backspace', desc: 'Delete selected (ลบวัตถุที่เลือก)' },
   { key: '[ / ]', desc: 'Toggle Left / Right panels (ซ่อน-แสดงแถบ)' },
   { key: 'Esc', desc: 'Exit Preview / Modal / Isolate / Reset to Select' },
   { key: '?', desc: 'Open / Close Shortcut Guide' },

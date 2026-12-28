@@ -537,6 +537,10 @@ export function App() {
       if (key === 'f') triggerFocus(selectedId ?? 'all');
       if (key === '[') setLeftOpen((o) => !o);
       if (key === ']') setRightOpen((o) => !o);
+      if ((key === 'delete' || key === 'backspace') && !isReadOnly && selectedIds.length > 0) {
+        e.preventDefault();
+        deleteSelected();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -551,6 +555,8 @@ export function App() {
     cleanPreview,
     isIsolated,
     toggleIsolate,
+    isReadOnly,
+    selectedIds,
   ]);
 
   const addObject = (kind: PrimitiveKind) => {
