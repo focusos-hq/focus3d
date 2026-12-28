@@ -204,6 +204,11 @@ export function App() {
   const [shortcutOpen, setShortcutOpen] = useState(false);
   const [revisionModalOpen, setRevisionModalOpen] = useState(false);
   const [revisions, setRevisions] = useState<ProjectRevisionSnapshot[]>([]);
+  const [contextMenu, setContextMenu] = useState<{
+    objectId: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [gridVisible, setGridVisible] = useState(true);
   const [floorVisible, setFloorVisible] = useState(true);
   const [artworkGuideVisible, setArtworkGuideVisible] = useState(true);
@@ -461,6 +466,20 @@ export function App() {
       objects: prev.objects.map((o) => ({ ...o, visible: idSet.has(o.id) })),
     }));
   }, [isIsolated, selectedIds, scene.objects]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
 
   const handleDuplicateSelected = useCallback(() => {
     if (isReadOnly || selectedIds.length === 0) return;
@@ -1421,7 +1440,19 @@ export function App() {
                       const isHidden = obj.visible === false;
                       const isLocked = Boolean(obj.locked);
                       return (
-                        <li key={obj.id} className={`object-row ${isSel ? 'is-selected' : ''}`}>
+                        <li
+                          key={obj.id}
+                          className={`object-row ${isSel ? 'is-selected' : ''}`}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setSelectedId(obj.id, false);
+                            setContextMenu({
+                              objectId: obj.id,
+                              x: Math.min(e.clientX, window.innerWidth - 220),
+                              y: Math.min(e.clientY, window.innerHeight - 320),
+                            });
+                          }}
+                        >
                           <button
                             type="button"
                             className="object-item"
@@ -1789,6 +1820,13 @@ export function App() {
                       pendingQuickSlotRef.current = { objectId, slot };
                       quickArtworkInputRef.current?.click();
                     }
+                  }}
+                  onObjectContextMenu={(objectId, clientX, clientY) => {
+                    setContextMenu({
+                      objectId,
+                      x: Math.min(clientX, window.innerWidth - 220),
+                      y: Math.min(clientY, window.innerHeight - 320),
+                    });
                   }}
                   onFocusObject={(id) => triggerFocus(id)}
                   onTransformStart={() => {
@@ -2293,6 +2331,153 @@ export function App() {
       </div>
 
       <ShortcutModal open={shortcutOpen} onClose={() => setShortcutOpen(false)} />
+      {contextMenu && (() => {
+        const ctxObj = scene.objects.find((o) => o.id === contextMenu.objectId);
+        if (!ctxObj) return null;
+        const ctxLocked = Boolean(ctxObj.locked);
+        const ctxHidden = ctxObj.visible === false;
+        return (
+          <div
+            className="context-menu"
+            role="menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="context-menu-header">{ctxObj.name}</div>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                triggerFocus(ctxObj.id);
+                setContextMenu(null);
+              }}
+            >
+              <Focus size={14} />
+              <span>Focus (F)</span>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              disabled={isReadOnly}
+              onClick={() => {
+                const { nextObjects, newIds } = duplicateSelectedObjects(scene.objects, [ctxObj.id]);
+                if (newIds.length > 0) {
+                  commitScene((prev) => ({ ...prev, objects: nextObjects }), 'Duplicate object');
+                  setSelectedIds(newIds);
+                }
+                setContextMenu(null);
+              }}
+            >
+              <Copy size={14} />
+              <span>Duplicate (⌘D)</span>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              disabled={isReadOnly || ctxLocked}
+              onClick={() => {
+                commitScene(
+                  (prev) => ({
+                    ...prev,
+                    objects: centerSelectedOnFloor(prev.objects, [ctxObj.id]),
+                  }),
+                  'Center on floor',
+                );
+                setContextMenu(null);
+              }}
+            >
+              <Crosshair size={14} />
+              <span>Center on Floor</span>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                toggleIsolate();
+                setContextMenu(null);
+              }}
+            >
+              <Eye size={14} />
+              <span>{isIsolated ? 'Exit Isolate' : 'Isolate'}</span>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              disabled={isReadOnly}
+              onClick={() => {
+                commitScene(
+                  (prev) => ({
+                    ...prev,
+                    objects: toggleObjectFlag(prev.objects, ctxObj.id, 'visible'),
+                  }),
+                  ctxHidden ? 'Show object' : 'Hide object',
+                );
+                setContextMenu(null);
+              }}
+            >
+              {ctxHidden ? <Eye size={14} /> : <EyeOff size={14} />}
+              <span>{ctxHidden ? 'Show' : 'Hide'}</span>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              disabled={isReadOnly}
+              onClick={() => {
+                commitScene(
+                  (prev) => ({
+                    ...prev,
+                    objects: toggleObjectFlag(prev.objects, ctxObj.id, 'locked'),
+                  }),
+                  ctxLocked ? 'Unlock object' : 'Lock object',
+                );
+                setContextMenu(null);
+              }}
+            >
+              {ctxLocked ? <Unlock size={14} /> : <Lock size={14} />}
+              <span>{ctxLocked ? 'Unlock' : 'Lock'}</span>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              disabled={isReadOnly || ctxLocked}
+              onClick={() => {
+                setContextMenu(null);
+                if (!window.confirm('รีเซ็ตตำแหน่งและการหมุนของวัตถุที่เลือก?')) return;
+                commitScene(
+                  (prev) => ({
+                    ...prev,
+                    objects: resetSelectedTransforms(prev.objects, [ctxObj.id]),
+                  }),
+                  'Reset transform',
+                );
+              }}
+            >
+              <RotateCcw size={14} />
+              <span>Reset Transform</span>
+            </button>
+            <div className="context-menu-sep" />
+            <button
+              type="button"
+              className="context-menu-item is-danger"
+              disabled={isReadOnly || ctxLocked}
+              onClick={() => {
+                commitScene(
+                  (prev) => ({
+                    ...prev,
+                    objects: prev.objects.filter((o) => o.id !== ctxObj.id),
+                  }),
+                  `Delete ${ctxObj.name}`,
+                );
+                setSelectedIds((prev) => prev.filter((id) => id !== ctxObj.id));
+                setContextMenu(null);
+              }}
+            >
+              <Trash2 size={14} />
+              <span>Delete</span>
+            </button>
+          </div>
+        );
+      })()}
       <RevisionModal
         open={revisionModalOpen}
         projectName={scene.projectName}

@@ -53,6 +53,7 @@ interface Viewport3DProps {
   assetVersion: number;
   onSelect: (id: string | null, additive?: boolean) => void;
   onArtworkSlotClick?: (id: string, slot: 'body' | 'lid') => void;
+  onObjectContextMenu?: (id: string, clientX: number, clientY: number) => void;
   onFocusObject?: (id: string) => void;
   onTransformChange: (id: string, patch: TransformPatch) => void;
   onTransformStart?: () => void;
@@ -135,6 +136,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     assetVersion,
     onSelect,
     onArtworkSlotClick,
+    onObjectContextMenu,
     onFocusObject,
     onTransformChange,
     onTransformStart,
@@ -181,6 +183,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   onSelectRef.current = onSelect;
   const onArtworkSlotClickRef = useRef(onArtworkSlotClick);
   onArtworkSlotClickRef.current = onArtworkSlotClick;
+  const onObjectContextMenuRef = useRef(onObjectContextMenu);
+  onObjectContextMenuRef.current = onObjectContextMenu;
   const onFocusRef = useRef(onFocusObject);
   onFocusRef.current = onFocusObject;
   const onTransformRef = useRef(onTransformChange);
@@ -579,7 +583,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     };
 
     const handlePointerUp = (e: PointerEvent) => {
-      if (isGizmoDraggingRef.current) return;
+      if (e.button !== 0 || isGizmoDraggingRef.current) return;
       const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
       if (dist > 5) return;
 
@@ -621,9 +625,32 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       }
     };
 
+    const handleContextMenu = (e: MouseEvent) => {
+      const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+      if (dist > 5) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const cam = activeCameraRef.current ?? camera;
+      raycaster.setFromCamera(pointer, cam);
+
+      const roots = Array.from(objectMapRef.current.values()).filter((o) => o.visible);
+      const hits = raycaster.intersectObjects(roots, true);
+      if (hits.length > 0) {
+        const hitId = findObjectId(hits[0].object);
+        if (hitId) {
+          e.preventDefault();
+          onSelectRef.current(hitId, false);
+          onObjectContextMenuRef.current?.(hitId, e.clientX, e.clientY);
+        }
+      }
+    };
+
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     renderer.domElement.addEventListener('pointerup', handlePointerUp);
     renderer.domElement.addEventListener('dblclick', handleDoubleClick);
+    renderer.domElement.addEventListener('contextmenu', handleContextMenu);
 
     const resizeObserver = new ResizeObserver(() => {
       if (!container) return;
@@ -679,6 +706,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       renderer.domElement.removeEventListener('dblclick', handleDoubleClick);
+      renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
       controls.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
