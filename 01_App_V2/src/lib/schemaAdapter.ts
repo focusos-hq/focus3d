@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import type { AssetRef, PrimitiveKind, SceneObject, SceneState, Vec3 } from '../types/scene';
 
 type Vec3Input = Partial<Vec3> | [number, number, number] | number[];
@@ -63,23 +62,38 @@ function toVec3(input: Vec3Input | undefined, fallback: Vec3): Vec3 {
 
 function toRotationDeg(item: LegacyObject): Vec3 {
   if (Array.isArray(item.quaternion) && item.quaternion.length === 4) {
-    const q = new THREE.Quaternion(
-      Number(item.quaternion[0] ?? 0),
-      Number(item.quaternion[1] ?? 0),
-      Number(item.quaternion[2] ?? 0),
-      Number(item.quaternion[3] ?? 1),
-    );
-    const euler = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+    const x = Number(item.quaternion[0] ?? 0);
+    const y = Number(item.quaternion[1] ?? 0);
+    const z = Number(item.quaternion[2] ?? 0);
+    const w = Number(item.quaternion[3] ?? 1);
+    const m11 = 1 - 2 * (y * y + z * z);
+    const m12 = 2 * (x * y - z * w);
+    const m13 = 2 * (x * z + y * w);
+    const m22 = 1 - 2 * (x * x + z * z);
+    const m23 = 2 * (y * z - x * w);
+    const m32 = 2 * (y * z + x * w);
+    const m33 = 1 - 2 * (x * x + y * y);
+    const ey = Math.asin(Math.min(1, Math.max(-1, m13)));
+    let ex = 0;
+    let ez = 0;
+    if (Math.abs(m13) < 0.9999999) {
+      ex = Math.atan2(-m23, m33);
+      ez = Math.atan2(-m12, m11);
+    } else {
+      ex = Math.atan2(m32, m22);
+      ez = 0;
+    }
+    const rad2deg = 180 / Math.PI;
     return {
-      x: Math.round(THREE.MathUtils.radToDeg(euler.x) * 100) / 100,
-      y: Math.round(THREE.MathUtils.radToDeg(euler.y) * 100) / 100,
-      z: Math.round(THREE.MathUtils.radToDeg(euler.z) * 100) / 100,
+      x: Math.round(ex * rad2deg * 100) / 100,
+      y: Math.round(ey * rad2deg * 100) / 100,
+      z: Math.round(ez * rad2deg * 100) / 100,
     };
   }
   if (typeof item.rotation === 'number') {
     return {
       x: 0,
-      y: Math.round(THREE.MathUtils.radToDeg(item.rotation) * 100) / 100,
+      y: Math.round(((item.rotation * 180) / Math.PI) * 100) / 100,
       z: 0,
     };
   }
@@ -90,6 +104,8 @@ function normalizeKind(raw?: string): PrimitiveKind {
   if (raw === 'model') return 'model';
   if (raw === 'cylinder' || raw === 'pillar') return 'cylinder';
   if (raw === 'plane' || raw === 'panel' || raw === 'backdrop') return 'plane';
+  if (raw === 'sphere') return 'sphere';
+  if (raw === 'torus') return 'torus';
   return 'box';
 }
 

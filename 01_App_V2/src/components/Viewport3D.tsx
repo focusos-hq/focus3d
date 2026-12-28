@@ -5,12 +5,12 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { syncArtworkOverlays } from '../assets/artworkOverlay';
 import type { AssetStore } from '../assets/assetStore';
-import type { FloorSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene';
+import type { FloorSpec, LightingStudioSpec, SceneObject, Vec3, WorkspaceKind } from '../types/scene';
 
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
 export type CameraPreset = 'top' | 'front' | 'back' | 'left' | 'right' | 'iso';
 
-interface CameraPose {
+export interface CameraPose {
   pos: [number, number, number];
   target: [number, number, number];
 }
@@ -22,6 +22,8 @@ export interface Viewport3DHandle {
   zoom: (factor: number) => void;
   setPreset: (preset: CameraPreset) => void;
   toggleProjection: () => void;
+  getCameraPose: () => CameraPose | null;
+  setCameraPose: (pose: CameraPose) => void;
   captureCleanPng: () => string | null;
 }
 
@@ -39,11 +41,18 @@ interface Viewport3DProps {
   gizmoMode: GizmoMode;
   snapEnabled: boolean;
   gridVisible?: boolean;
+  floorVisible?: boolean;
+  artworkGuideVisible?: boolean;
+  guideOpacity?: number;
+  forceGuideOverArtwork?: boolean;
   cleanPreview?: boolean;
+  cameraFov?: number;
+  lighting?: LightingStudioSpec;
   focusRequest: { targetId: string | 'all'; seq: number } | null;
   assetStore: AssetStore;
   assetVersion: number;
   onSelect: (id: string | null, additive?: boolean) => void;
+  onArtworkSlotClick?: (id: string, slot: 'body' | 'lid') => void;
   onFocusObject?: (id: string) => void;
   onTransformChange: (id: string, patch: TransformPatch) => void;
   onTransformStart?: () => void;
@@ -56,6 +65,10 @@ function createGeometry(kind: SceneObject['kind']): THREE.BufferGeometry {
   switch (kind) {
     case 'cylinder':
       return new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
+    case 'sphere':
+      return new THREE.SphereGeometry(0.5, 32, 24);
+    case 'torus':
+      return new THREE.TorusGeometry(0.42, 0.08, 20, 48);
     case 'plane':
       return new THREE.BoxGeometry(1, 1, 0.06);
     case 'model':
@@ -110,11 +123,18 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     gizmoMode,
     snapEnabled,
     gridVisible = true,
+    floorVisible = true,
+    artworkGuideVisible = false,
+    guideOpacity = 0.4,
+    forceGuideOverArtwork = false,
     cleanPreview = false,
+    cameraFov = 45,
+    lighting,
     focusRequest,
     assetStore,
     assetVersion,
     onSelect,
+    onArtworkSlotClick,
     onFocusObject,
     onTransformChange,
     onTransformStart,
@@ -136,6 +156,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const objectMapRef = useRef<Map<string, THREE.Object3D>>(new Map());
   const floorMeshRef = useRef<THREE.Mesh | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
+  const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
+  const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const rimLightRef = useRef<THREE.DirectionalLight | null>(null);
   const selectionBoxRef = useRef<THREE.BoxHelper | null>(null);
   const isGizmoDraggingRef = useRef(false);
   const pendingFocusIdRef = useRef<string | null>(null);
@@ -155,6 +179,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const onArtworkSlotClickRef = useRef(onArtworkSlotClick);
+  onArtworkSlotClickRef.current = onArtworkSlotClick;
   const onFocusRef = useRef(onFocusObject);
   onFocusRef.current = onFocusObject;
   const onTransformRef = useRef(onTransformChange);
@@ -390,6 +416,28 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       controls.update();
       notifyCamState();
     },
+    getCameraPose: () => {
+      const cam = activeCameraRef.current;
+      const controls = controlsRef.current;
+      if (!cam || !controls) return null;
+      return {
+        pos: [cam.position.x, cam.position.y, cam.position.z],
+        target: [controls.target.x, controls.target.y, controls.target.z],
+      };
+    },
+    setCameraPose: (pose: CameraPose) => {
+      const cam = activeCameraRef.current;
+      const controls = controlsRef.current;
+      if (!cam || !controls) return;
+      cameraAnimRef.current = {
+        startPos: cam.position.clone(),
+        endPos: new THREE.Vector3(...pose.pos),
+        startTarget: controls.target.clone(),
+        endTarget: new THREE.Vector3(...pose.target),
+        startTime: performance.now(),
+        duration: 280,
+      };
+    },
     captureCleanPng: () => {
       const renderer = rendererRef.current;
       const scene = sceneRef.current;
@@ -401,8 +449,16 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       if (selectionBoxRef.current) selectionBoxRef.current.visible = false;
       if (gridRef.current) gridRef.current.visible = false;
       if (transformRef.current) transformRef.current.visible = false;
+      const hiddenGuides: THREE.Object3D[] = [];
+      scene.traverse((child) => {
+        if (child.userData?.isArtworkGuide && child.visible) {
+          child.visible = false;
+          hiddenGuides.push(child);
+        }
+      });
       renderer.render(scene, cam);
       const dataUrl = renderer.domElement.toDataURL('image/png');
+      for (const g of hiddenGuides) g.visible = true;
       if (selectionBoxRef.current) selectionBoxRef.current.visible = prevBoxVis;
       if (gridRef.current) gridRef.current.visible = prevGridVis;
       if (transformRef.current) transformRef.current.visible = prevTransformVis;
@@ -416,7 +472,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     if (!container) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#f1f5f9');
     sceneRef.current = scene;
 
     const width = container.clientWidth || 800;
@@ -431,7 +486,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     orthoCameraRef.current = ortho;
     activeCameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
@@ -495,12 +551,24 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
     const ambient = new THREE.AmbientLight(0xffffff, 0.85);
     scene.add(ambient);
+    ambientLightRef.current = ambient;
 
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.05);
     dirLight.position.set(6, 10, 7);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(2048, 2048);
     scene.add(dirLight);
+    keyLightRef.current = dirLight;
+
+    const fillLight = new THREE.DirectionalLight(0xf1f5f9, 0.4);
+    fillLight.position.set(-5, 6, -4);
+    scene.add(fillLight);
+    fillLightRef.current = fillLight;
+
+    const rimLight = new THREE.DirectionalLight(0xe0e7ff, 0.35);
+    rimLight.position.set(-4, 7, -6);
+    scene.add(rimLight);
+    rimLightRef.current = rimLight;
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -524,7 +592,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       const roots = Array.from(objectMapRef.current.values()).filter((o) => o.visible);
       const hits = raycaster.intersectObjects(roots, true);
       if (hits.length > 0) {
-        onSelectRef.current(findObjectId(hits[0].object), e.shiftKey);
+        const hitId = findObjectId(hits[0].object);
+        onSelectRef.current(hitId, e.shiftKey);
+        const slot = hits[0].object.userData?.artworkSlot as 'body' | 'lid' | undefined;
+        if (hitId && slot && !e.shiftKey) {
+          onArtworkSlotClickRef.current?.(hitId, slot);
+        }
       } else if (!e.shiftKey) {
         onSelectRef.current(null, false);
       }
@@ -640,14 +713,24 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     }
 
     const floorGeo = new THREE.PlaneGeometry(floor.width, floor.depth);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: '#e2e8f0',
-      roughness: 0.9,
-      metalness: 0.02,
+    const floorMat = new THREE.ShadowMaterial({
+      color: 0x0f172a,
+      opacity: 0.08,
     });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.rotation.x = -Math.PI / 2;
     floorMesh.receiveShadow = true;
+
+    const borderGeo = new THREE.EdgesGeometry(floorGeo);
+    const borderMat = new THREE.LineBasicMaterial({
+      color: 0xcbd5e1,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const borderLines = new THREE.LineSegments(borderGeo, borderMat);
+    floorMesh.add(borderLines);
+    floorMesh.visible = floorVisible && !cleanPreview;
+
     scene.add(floorMesh);
     floorMeshRef.current = floorMesh;
 
@@ -658,8 +741,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const divisions = isPackaging
       ? Math.max(10, Math.round(gridSize / 0.01))
       : Math.round(gridSize * 2);
-    const grid = new THREE.GridHelper(gridSize, divisions, 0x94a3b8, 0xcbd5e1);
+    const grid = new THREE.GridHelper(gridSize, divisions, 0xd4dce8, 0xe8edf5);
+    const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
+    gridMats.forEach((m) => {
+      m.transparent = true;
+      m.opacity = 0.45;
+    });
     grid.position.y = isPackaging ? 0.0005 : 0.002;
+    grid.visible = gridVisible && !cleanPreview;
     scene.add(grid);
     gridRef.current = grid;
   }, [workspace, floor.width, floor.depth, floor.color]);
@@ -813,7 +902,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           mat.depthWrite = true;
         }
         mat.needsUpdate = true;
-        syncArtworkOverlays(obj3d, obj, assetStore, textureLoaderRef.current);
+        syncArtworkOverlays(obj3d, obj, assetStore, textureLoaderRef.current, {
+          showGuide: artworkGuideVisible,
+          guideOpacity,
+          forceGuideOverArtwork,
+          cleanPreview,
+        });
       }
     }
 
@@ -844,13 +938,67 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     } else {
       transform.detach();
     }
-  }, [objects, selectedId, gizmoMode, snapEnabled, cleanPreview, assetStore, assetVersion, workspace]);
+  }, [objects, selectedId, gizmoMode, snapEnabled, cleanPreview, artworkGuideVisible, guideOpacity, forceGuideOverArtwork, assetStore, assetVersion, workspace]);
 
   useEffect(() => {
     if (gridRef.current) {
       gridRef.current.visible = gridVisible && !cleanPreview;
     }
-  }, [gridVisible, cleanPreview, workspace, floor.width, floor.depth]);
+    if (floorMeshRef.current) {
+      floorMeshRef.current.visible = floorVisible && !cleanPreview;
+    }
+  }, [gridVisible, floorVisible, cleanPreview, workspace, floor.width, floor.depth]);
+
+  useEffect(() => {
+    const cam = perspCameraRef.current;
+    if (!cam) return;
+    cam.fov = cameraFov;
+    cam.updateProjectionMatrix();
+  }, [cameraFov]);
+
+  useEffect(() => {
+    const ambient = ambientLightRef.current;
+    const key = keyLightRef.current;
+    const fill = fillLightRef.current;
+    const rim = rimLightRef.current;
+    if (!ambient || !key || !fill || !rim) return;
+
+    const isPackaging = workspace === 'packaging';
+    const radius = isPackaging ? 0.9 : 9.0;
+
+    if (!lighting) {
+      ambient.intensity = 0.85;
+      key.visible = true;
+      key.color.set('#ffffff');
+      key.intensity = 1.05;
+      key.position.set(isPackaging ? 0.6 : 6, isPackaging ? 1.0 : 10, isPackaging ? 0.7 : 7);
+      fill.visible = true;
+      fill.intensity = 0.35;
+      rim.visible = true;
+      rim.intensity = 0.3;
+      return;
+    }
+
+    ambient.intensity = lighting.ambientIntensity;
+    key.visible = lighting.key.enabled;
+    key.color.set(lighting.key.color);
+    key.intensity = lighting.key.intensity;
+    const kRad = THREE.MathUtils.degToRad(lighting.key.angleDeg);
+    key.position.set(Math.sin(kRad) * radius, lighting.key.elevation * (isPackaging ? 1 : 9), Math.cos(kRad) * radius);
+    key.shadow.radius = lighting.shadowSoftness;
+
+    fill.visible = lighting.fill.enabled;
+    fill.color.set(lighting.fill.color);
+    fill.intensity = lighting.fill.intensity;
+    const fRad = THREE.MathUtils.degToRad(lighting.fill.angleDeg);
+    fill.position.set(Math.sin(fRad) * radius, lighting.fill.elevation * (isPackaging ? 1 : 9), Math.cos(fRad) * radius);
+
+    rim.visible = lighting.rim.enabled;
+    rim.color.set(lighting.rim.color);
+    rim.intensity = lighting.rim.intensity;
+    const rRad = THREE.MathUtils.degToRad(lighting.rim.angleDeg);
+    rim.position.set(Math.sin(rRad) * radius, lighting.rim.elevation * (isPackaging ? 1 : 9), Math.cos(rRad) * radius);
+  }, [lighting, workspace]);
 
   useEffect(() => {
     if (!focusRequest) return;

@@ -3,17 +3,50 @@ export type CoordinateSystem = 'y-up-right-handed';
 export type WorkspaceKind = 'booth' | 'packaging';
 export type MaterialFinish = 'matte' | 'glossy' | 'clear';
 export type ArtworkFitMode = 'fit' | 'fill';
-export type PrimitiveKind = 'box' | 'cylinder' | 'plane' | 'model';
+export type PrimitiveKind = 'box' | 'cylinder' | 'plane' | 'sphere' | 'torus' | 'model';
+export type AspectRatioPreset = 'free' | '1:1' | '4:5' | '16:9';
+export type LightingPresetKind = 'soft-product' | 'bright-clean' | 'warm-premium' | 'rim-light';
+
+export interface SavedCameraView {
+  id: string;
+  name: string;
+  pos: [number, number, number];
+  target: [number, number, number];
+  fov?: number;
+  isOrtho?: boolean;
+}
+
+export interface LightConfig {
+  enabled: boolean;
+  color: string;
+  intensity: number;
+  angleDeg: number;
+  elevation: number;
+}
+
+export interface LightingStudioSpec {
+  preset: LightingPresetKind;
+  ambientIntensity: number;
+  shadowIntensity: number;
+  shadowSoftness: number;
+  key: LightConfig;
+  fill: LightConfig;
+  rim: LightConfig;
+}
 
 export interface ArtworkSlotSpec {
   assetRef: string;
   heightRatio?: number;
   offsetX?: number;
   offsetY?: number;
+  scaleX?: number;
+  scaleY?: number;
+  lockAspect?: boolean;
   rotationDeg?: number;
   seamDeg?: number;
   fitMode?: ArtworkFitMode;
   aspectRatio?: number;
+  opacity?: number;
 }
 
 export interface Vec3 {
@@ -77,5 +110,9 @@ export interface SceneState {
   objects: SceneObject[];
   groups?: SceneGroup[];
   assets: AssetRef[];
+  cameraViews?: SavedCameraView[];
+  cameraFov?: number;
+  aspectRatio?: AspectRatioPreset;
+  lighting?: LightingStudioSpec;
   updatedAt: string;
 }

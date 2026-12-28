@@ -1,32 +1,115 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { addArtworkOverlaysAsync } from '../assets/artworkOverlay';
 import type { AssetStore } from '../assets/assetStore';
-import type { SceneObject, SceneState } from '../types/scene';
+import type { CameraPose } from '../components/Viewport3D';
+import type { AspectRatioPreset, SceneObject, SceneState } from '../types/scene';
 
-export type ExportResolution = 'hd' | '4k' | 'square';
+export type ExportResolution = 'hd' | '4k' | 'square' | '4:5' | '16:9';
 export type ExportBackground = 'studio' | 'white' | 'transparent';
-export type ExportCameraAngle = 'iso' | 'front' | 'top' | 'side';
+export type ExportCameraAngle = 'current' | 'iso' | 'front' | 'top' | 'side';
+export type RenderPreset = 'product-soft' | 'bright-clean' | 'warm' | 'booth-event';
+export type RenderQuality = 'draft' | 'high';
+export type RenderFloorStyle = 'shadow' | 'solid' | 'none';
+
+export interface RenderPresetConfig {
+  label: string;
+  bgColor: string;
+  keyColor: string;
+  keyLight: number;
+  fillLight: number;
+  exposure: number;
+  lightAngleDeg: number;
+  shadowIntensity: number;
+  shadowSoftness: number;
+}
+
+export const RENDER_PRESETS: Record<RenderPreset, RenderPresetConfig> = {
+  'product-soft': {
+    label: 'Product Studio (Soft)',
+    bgColor: '#f3f5fb',
+    keyColor: '#ffffff',
+    keyLight: 1.15,
+    fillLight: 0.75,
+    exposure: 1.05,
+    lightAngleDeg: 38,
+    shadowIntensity: 0.16,
+    shadowSoftness: 4,
+  },
+  'bright-clean': {
+    label: 'Bright Clean',
+    bgColor: '#ffffff',
+    keyColor: '#ffffff',
+    keyLight: 1.35,
+    fillLight: 1.0,
+    exposure: 1.15,
+    lightAngleDeg: 25,
+    shadowIntensity: 0.1,
+    shadowSoftness: 5,
+  },
+  warm: {
+    label: 'Warm Editorial',
+    bgColor: '#fcf6ef',
+    keyColor: '#fff0db',
+    keyLight: 1.2,
+    fillLight: 0.7,
+    exposure: 1.05,
+    lightAngleDeg: 48,
+    shadowIntensity: 0.2,
+    shadowSoftness: 3.5,
+  },
+  'booth-event': {
+    label: 'Booth / Event',
+    bgColor: '#eef1f8',
+    keyColor: '#f8fafc',
+    keyLight: 1.4,
+    fillLight: 0.6,
+    exposure: 1.0,
+    lightAngleDeg: 55,
+    shadowIntensity: 0.24,
+    shadowSoftness: 2.5,
+  },
+};
 
 export interface PngExportOptions {
   resolution: ExportResolution;
   background: ExportBackground;
   cameraAngle: ExportCameraAngle;
   showGrid: boolean;
+  aspectRatio?: AspectRatioPreset;
+  cameraFov?: number;
+  preset?: RenderPreset;
+  quality?: RenderQuality;
+  floorStyle?: RenderFloorStyle;
   keyLight?: number;
   fillLight?: number;
+  exposure?: number;
+  lightAngleDeg?: number;
+  shadowIntensity?: number;
+  shadowSoftness?: number;
+  contrast?: number;
+  saturation?: number;
+  warmth?: number;
+  currentCameraPose?: CameraPose | null;
 }
 
 const RESOLUTION_MAP: Record<ExportResolution, { width: number; height: number }> = {
   hd: { width: 1920, height: 1080 },
   '4k': { width: 3840, height: 2160 },
   square: { width: 2048, height: 2048 },
+  '4:5': { width: 1600, height: 2000 },
+  '16:9': { width: 2560, height: 1440 },
 };
 
 function createPrimitiveGeometry(kind: SceneObject['kind']): THREE.BufferGeometry {
   switch (kind) {
     case 'cylinder':
-      return new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
+      return new THREE.CylinderGeometry(0.5, 0.5, 1, 48);
+    case 'sphere':
+      return new THREE.SphereGeometry(0.5, 36, 28);
+    case 'torus':
+      return new THREE.TorusGeometry(0.42, 0.08, 24, 56);
     case 'plane':
       return new THREE.BoxGeometry(1, 1, 0.06);
     case 'model':
@@ -67,20 +150,28 @@ export async function renderSceneToPngDataUrl(
   options: PngExportOptions,
   previewScale = 1,
 ): Promise<string> {
+  const preset = RENDER_PRESETS[options.preset ?? 'product-soft'];
+  const quality = options.quality ?? 'high';
   const baseSize = RESOLUTION_MAP[options.resolution];
-  const width = Math.max(320, Math.round(baseSize.width * previewScale));
-  const height = Math.max(240, Math.round(baseSize.height * previewScale));
+  const qualityScale = quality === 'draft' && previewScale === 1 ? 0.5 : previewScale;
+  const width = Math.max(320, Math.round(baseSize.width * qualityScale));
+  const height = Math.max(240, Math.round(baseSize.height * qualityScale));
 
   const scene = new THREE.Scene();
   if (options.background === 'studio') {
-    scene.background = new THREE.Color('#f1f5f9');
+    scene.background = new THREE.Color(preset.bgColor);
   } else if (options.background === 'white') {
     scene.background = new THREE.Color('#ffffff');
   } else {
     scene.background = null;
   }
 
-  const camera = new THREE.PerspectiveCamera(45, width / height, 0.001, 500);
+  const camera = new THREE.PerspectiveCamera(
+    options.cameraFov ?? sceneState.cameraFov ?? 45,
+    width / height,
+    0.001,
+    500,
+  );
   const isPackaging = sceneState.workspace === 'packaging';
 
   const renderer = new THREE.WebGLRenderer({
@@ -92,28 +183,107 @@ export async function renderSceneToPngDataUrl(
   renderer.setSize(width, height, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = options.exposure ?? preset.exposure;
 
-  const ambient = new THREE.AmbientLight(0xffffff, options.fillLight ?? 0.85);
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  const roomEnv = new RoomEnvironment();
+  const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+  scene.environment = envTarget.texture;
+  roomEnv.dispose();
+  pmremGenerator.dispose();
+
+  const disposables: Array<{ dispose: () => void }> = [envTarget];
+
+  const sceneLighting = sceneState.lighting;
+  const ambient = new THREE.AmbientLight(
+    0xffffff,
+    options.fillLight ?? sceneLighting?.ambientIntensity ?? preset.fillLight,
+  );
   scene.add(ambient);
 
-  const dirLight = new THREE.DirectionalLight(0xffffff, options.keyLight ?? 1.1);
-  dirLight.position.set(isPackaging ? 0.6 : 6, isPackaging ? 1.0 : 10, isPackaging ? 0.7 : 7);
+  const angleRad = THREE.MathUtils.degToRad(
+    options.lightAngleDeg ?? sceneLighting?.key.angleDeg ?? preset.lightAngleDeg,
+  );
+  const lightRadius = isPackaging ? 0.9 : 9.0;
+  const dirLight = new THREE.DirectionalLight(
+    sceneLighting?.key.color ?? preset.keyColor,
+    sceneLighting && !sceneLighting.key.enabled
+      ? 0
+      : (options.keyLight ?? sceneLighting?.key.intensity ?? preset.keyLight),
+  );
+  dirLight.position.set(
+    Math.sin(angleRad) * lightRadius,
+    isPackaging ? 1.15 : 11.0,
+    Math.cos(angleRad) * lightRadius,
+  );
   dirLight.castShadow = true;
-  dirLight.shadow.mapSize.set(2048, 2048);
+  const shadowMapSize = quality === 'high' ? 2048 : 1024;
+  dirLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
+  dirLight.shadow.radius =
+    options.shadowSoftness ?? sceneLighting?.shadowSoftness ?? preset.shadowSoftness;
+  dirLight.shadow.bias = -0.0004;
   scene.add(dirLight);
 
-  const disposables: Array<{ dispose: () => void }> = [];
+  if (sceneLighting?.fill.enabled) {
+    const fillRad = THREE.MathUtils.degToRad(sceneLighting.fill.angleDeg);
+    const fillDir = new THREE.DirectionalLight(sceneLighting.fill.color, sceneLighting.fill.intensity);
+    fillDir.position.set(
+      Math.sin(fillRad) * lightRadius,
+      sceneLighting.fill.elevation * (isPackaging ? 1 : 9),
+      Math.cos(fillRad) * lightRadius,
+    );
+    scene.add(fillDir);
+  }
+
+  // Subtle rim light for clear PET & glossy edge separation
+  const rimEnabled = sceneLighting ? sceneLighting.rim.enabled : true;
+  if (rimEnabled) {
+    const rimLight = new THREE.DirectionalLight(
+      sceneLighting?.rim.color ?? '#eef2ff',
+      sceneLighting?.rim.intensity ?? 0.45,
+    );
+    if (sceneLighting) {
+      const rRad = THREE.MathUtils.degToRad(sceneLighting.rim.angleDeg);
+      rimLight.position.set(
+        Math.sin(rRad) * lightRadius,
+        sceneLighting.rim.elevation * (isPackaging ? 1 : 9),
+        Math.cos(rRad) * lightRadius,
+      );
+    } else {
+      rimLight.position.set(-dirLight.position.x, dirLight.position.y * 0.7, -dirLight.position.z);
+    }
+    scene.add(rimLight);
+  }
+
   const maxSpan = isPackaging
     ? Math.max(sceneState.floor.width, sceneState.floor.depth, 0.3)
     : Math.max(sceneState.floor.width, sceneState.floor.depth, 6);
 
-  if (options.background !== 'transparent') {
-    const floorGeo = new THREE.PlaneGeometry(sceneState.floor.width, sceneState.floor.depth);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: '#e2e8f0',
-      roughness: 0.9,
-      metalness: 0.02,
-    });
+  const floorStyle =
+    options.floorStyle ?? (options.background === 'transparent' ? 'none' : 'shadow');
+  const shadowOpacity = THREE.MathUtils.clamp(
+    options.shadowIntensity ?? preset.shadowIntensity,
+    0,
+    0.6,
+  );
+
+  if (floorStyle !== 'none' && (shadowOpacity > 0 || floorStyle === 'solid')) {
+    const floorGeo = new THREE.PlaneGeometry(
+      Math.max(sceneState.floor.width * 2, maxSpan * 3),
+      Math.max(sceneState.floor.depth * 2, maxSpan * 3),
+    );
+    const floorMat =
+      floorStyle === 'solid'
+        ? new THREE.MeshStandardMaterial({
+            color: preset.bgColor,
+            roughness: 0.88,
+            metalness: 0.02,
+          })
+        : new THREE.ShadowMaterial({
+            color: 0x0f172a,
+            opacity: shadowOpacity,
+          });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.rotation.x = -Math.PI / 2;
     floorMesh.receiveShadow = true;
@@ -125,7 +295,7 @@ export async function renderSceneToPngDataUrl(
     const divisions = isPackaging
       ? Math.max(10, Math.round(maxSpan / 0.01))
       : Math.round(maxSpan * 2);
-    const grid = new THREE.GridHelper(maxSpan, divisions, 0x94a3b8, 0xcbd5e1);
+    const grid = new THREE.GridHelper(maxSpan, divisions, 0xd4dce8, 0xe8edf5);
     grid.position.y = isPackaging ? 0.0005 : 0.002;
     scene.add(grid);
     disposables.push(grid);
@@ -181,15 +351,31 @@ export async function renderSceneToPngDataUrl(
       }
     }
     const finish = obj.finish ?? 'matte';
-    const mat = new THREE.MeshStandardMaterial({
-      color: tex ? '#ffffff' : obj.color,
-      map: tex,
-      roughness: finish === 'clear' ? 0.12 : finish === 'glossy' ? 0.18 : 0.68,
-      metalness: finish === 'glossy' ? 0.12 : 0.05,
-      transparent: finish === 'clear',
-      opacity: finish === 'clear' ? 0.34 : 1,
-      depthWrite: finish !== 'clear',
-    });
+    const mat =
+      finish === 'clear'
+        ? new THREE.MeshPhysicalMaterial({
+            color: tex ? '#ffffff' : obj.color,
+            map: tex,
+            roughness: 0.08,
+            metalness: 0.0,
+            ior: 1.49,
+            reflectivity: 0.9,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.06,
+            envMapIntensity: quality === 'high' ? 1.45 : 1.0,
+            transparent: true,
+            opacity: 0.36,
+            depthWrite: false,
+          })
+        : new THREE.MeshPhysicalMaterial({
+            color: tex ? '#ffffff' : obj.color,
+            map: tex,
+            roughness: finish === 'glossy' ? 0.16 : 0.72,
+            metalness: finish === 'glossy' ? 0.1 : 0.04,
+            clearcoat: finish === 'glossy' ? 0.65 : 0.0,
+            clearcoatRoughness: 0.12,
+            envMapIntensity: finish === 'glossy' ? 1.15 : 0.75,
+          });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(obj.position.x, obj.position.y, obj.position.z);
     mesh.rotation.set(
@@ -218,32 +404,63 @@ export async function renderSceneToPngDataUrl(
   const frameSpan = Math.max(frameSize.x, frameSize.y, frameSize.z, 0.04);
   const dist = Math.max(0.12, (frameSpan / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.65);
 
-  switch (options.cameraAngle) {
-    case 'front':
-      camera.position.set(frameCenter.x, frameCenter.y, frameCenter.z + dist);
-      break;
-    case 'top':
-      camera.position.set(frameCenter.x, frameCenter.y + dist * 1.15, frameCenter.z + 0.001);
-      break;
-    case 'side':
-      camera.position.set(frameCenter.x + dist, frameCenter.y, frameCenter.z);
-      break;
-    case 'iso':
-    default:
-      camera.position.set(
-        frameCenter.x + dist * 0.65,
-        frameCenter.y + dist * 0.42,
-        frameCenter.z + dist * 0.78,
-      );
-      break;
+  if (options.cameraAngle === 'current' && options.currentCameraPose) {
+    camera.position.set(...options.currentCameraPose.pos);
+    const target = new THREE.Vector3(...options.currentCameraPose.target);
+    const curDist = Math.max(0.05, camera.position.distanceTo(target));
+    camera.near = Math.max(0.001, curDist / 200);
+    camera.far = Math.max(200, curDist * 50);
+    camera.lookAt(target);
+  } else {
+    switch (options.cameraAngle) {
+      case 'front':
+        camera.position.set(frameCenter.x, frameCenter.y, frameCenter.z + dist);
+        break;
+      case 'top':
+        camera.position.set(frameCenter.x, frameCenter.y + dist * 1.15, frameCenter.z + 0.001);
+        break;
+      case 'side':
+        camera.position.set(frameCenter.x + dist, frameCenter.y, frameCenter.z);
+        break;
+      case 'iso':
+      default:
+        camera.position.set(
+          frameCenter.x + dist * 0.65,
+          frameCenter.y + dist * 0.42,
+          frameCenter.z + dist * 0.78,
+        );
+        break;
+    }
+    camera.near = Math.max(0.001, dist / 200);
+    camera.far = Math.max(200, dist * 50);
+    camera.lookAt(frameCenter);
   }
-  camera.near = Math.max(0.001, dist / 200);
-  camera.far = Math.max(200, dist * 50);
-  camera.lookAt(frameCenter);
   camera.updateProjectionMatrix();
 
   renderer.render(scene, camera);
-  const dataUrl = renderer.domElement.toDataURL('image/png');
+
+  const contrast = options.contrast ?? 1;
+  const saturation = options.saturation ?? 1;
+  const warmth = options.warmth ?? 0;
+  let dataUrl: string;
+
+  if (contrast !== 1 || saturation !== 1 || warmth !== 0) {
+    const postCanvas = document.createElement('canvas');
+    postCanvas.width = width;
+    postCanvas.height = height;
+    const ctx = postCanvas.getContext('2d');
+    if (ctx) {
+      const sepiaPct = warmth > 0 ? Math.min(35, Math.round(warmth * 35)) : 0;
+      const hueDeg = warmth < 0 ? Math.round(warmth * 18) : 0;
+      ctx.filter = `contrast(${contrast}) saturate(${saturation}) sepia(${sepiaPct}%) hue-rotate(${hueDeg}deg)`;
+      ctx.drawImage(renderer.domElement, 0, 0);
+      dataUrl = postCanvas.toDataURL('image/png');
+    } else {
+      dataUrl = renderer.domElement.toDataURL('image/png');
+    }
+  } else {
+    dataUrl = renderer.domElement.toDataURL('image/png');
+  }
 
   for (const item of disposables) {
     item.dispose();

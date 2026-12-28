@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -17,6 +17,7 @@ import {
   Grid,
   Group,
   HelpCircle,
+  History,
   Image as ImageIcon,
   Layers,
   Lock,
@@ -31,7 +32,9 @@ import {
   RotateCw,
   Ruler,
   Save,
+  Sparkles,
   Square,
+  Sun,
   Trash2,
   Undo2,
   Ungroup,
@@ -43,20 +46,29 @@ import {
 import { ArtworkInspector } from './assets/ArtworkInspector';
 import { AssetStore, isImageAsset, isModelAsset } from './assets/assetStore';
 import { EditorBreadcrumbs } from './components/editor/EditorBreadcrumbs';
+import { LightingStudioPanel } from './components/editor/LightingStudioPanel';
+import { RevisionModal } from './components/editor/RevisionModal';
 import { ShortcutModal } from './components/editor/ShortcutModal';
 import { UnsavedModal } from './components/editor/UnsavedModal';
 import { ProjectHome } from './components/home/ProjectHome';
 import { GoogleAuthAdapter } from './storage/google/googleAuth';
 import { GoogleDriveStorageAdapter, RevisionConflict } from './storage/google/googleDriveAdapter';
 import type { ProjectSummary } from './types/contracts';
-import { Plan2DView } from './components/Plan2DView';
-import {
-  Viewport3D,
-  type CameraPreset,
-  type GizmoMode,
-  type Viewport3DHandle,
+import type {
+  CameraPose,
+  CameraPreset,
+  GizmoMode,
+  Viewport3DHandle,
 } from './components/Viewport3D';
-import { ExportPanel } from './export/ExportPanel';
+const Viewport3D = lazy(() =>
+  import('./components/Viewport3D').then((m) => ({ default: m.Viewport3D })),
+);
+const Plan2DView = lazy(() =>
+  import('./components/Plan2DView').then((m) => ({ default: m.Plan2DView })),
+);
+const ExportPanel = lazy(() =>
+  import('./export/ExportPanel').then((m) => ({ default: m.ExportPanel })),
+);
 import { SAMPLE_BOOTH_FIXTURE } from './fixtures/sampleBooth';
 import { parseSceneJson, serializeSceneJson } from './lib/schemaAdapter';
 import { PartsPanel } from './parts/PartsPanel';
@@ -71,7 +83,12 @@ import {
 } from './scene/objectOps';
 import {
   createPackagingObjects,
+  createPackagingProp,
+  createPackagingScenePreset,
+  LIGHTING_PRESETS,
   type PackagingPresetKind,
+  type PackagingPropKind,
+  type PackagingScenePresetKind,
 } from './scene/packagingPresets';
 import {
   clearActiveDraft,
@@ -79,10 +96,21 @@ import {
   saveLocalDraft,
   type LocalDraftRecord,
 } from './storage/local/draftDb';
-import { LocalProjectStorageAdapter } from './storage/localProjectStore';
-import type { MaterialFinish, PrimitiveKind, SceneObject, SceneState } from './types/scene';
+import {
+  LocalProjectStorageAdapter,
+  type ProjectRevisionSnapshot,
+} from './storage/localProjectStore';
+import type {
+  AspectRatioPreset,
+  MaterialFinish,
+  PrimitiveKind,
+  SavedCameraView,
+  SceneObject,
+  SceneState,
+} from './types/scene';
 
 type WorkspaceMode = 'projects' | 'editor' | 'plan2d' | 'export';
+type PackagingStage = 'modeling' | 'texturing' | 'lighting' | 'render';
 type BoothPreset = 'stage' | 'stair' | 'counter';
 
 interface HistoryEntry {
@@ -97,6 +125,8 @@ function createObject(kind: PrimitiveKind, index: number): SceneObject {
     box: 'Box',
     cylinder: 'Pillar',
     plane: 'Panel',
+    sphere: 'Sphere',
+    torus: 'Torus',
     model: '3D Model',
   };
   const y = kind === 'plane' ? 1.2 : kind === 'model' ? 0 : 0.5;
@@ -172,7 +202,21 @@ export function App() {
   const [navIndex, setNavIndex] = useState(0);
   const [unsavedModalOpen, setUnsavedModalOpen] = useState(false);
   const [shortcutOpen, setShortcutOpen] = useState(false);
+  const [revisionModalOpen, setRevisionModalOpen] = useState(false);
+  const [revisions, setRevisions] = useState<ProjectRevisionSnapshot[]>([]);
   const [gridVisible, setGridVisible] = useState(true);
+  const [floorVisible, setFloorVisible] = useState(true);
+  const [artworkGuideVisible, setArtworkGuideVisible] = useState(true);
+  const [guideOpacity, setGuideOpacity] = useState(0.4);
+  const [forceGuideOverArtwork, setForceGuideOverArtwork] = useState(false);
+  const [lightingPanelOpen, setLightingPanelOpen] = useState(false);
+  const [packagingStage, setPackagingStage] = useState<PackagingStage>('modeling');
+  const [activeArtworkSlot, setActiveArtworkSlot] = useState<{
+    objectId: string;
+    slot: 'body' | 'lid';
+  } | null>(null);
+  const quickArtworkInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingQuickSlotRef = useRef<{ objectId: string; slot: 'body' | 'lid' } | null>(null);
   const [cleanPreview, setCleanPreview] = useState(false);
   const [camCanBack, setCamCanBack] = useState(false);
   const [camCanForward, setCamCanForward] = useState(false);
@@ -181,6 +225,8 @@ export function App() {
   const isolatedSnapshotRef = useRef<Record<string, boolean> | null>(null);
   const viewportRef = useRef<Viewport3DHandle | null>(null);
   const preDragSceneRef = useRef<SceneState | null>(null);
+  const preSlotDragSceneRef = useRef<SceneState | null>(null);
+  const [exportCameraPose, setExportCameraPose] = useState<CameraPose | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>(
     SAMPLE_BOOTH_FIXTURE.objects[0]?.id ? [SAMPLE_BOOTH_FIXTURE.objects[0].id] : [],
   );
@@ -319,6 +365,9 @@ export function App() {
       if (nextMode === 'projects' && isDirty) {
         setUnsavedModalOpen(true);
         return;
+      }
+      if (nextMode === 'export') {
+        setExportCameraPose(viewportRef.current?.getCameraPose() ?? null);
       }
       setMode(nextMode);
       setNavHistory((prev) => [...prev.slice(0, navIndex + 1), nextMode]);
@@ -514,6 +563,42 @@ export function App() {
     }
   };
 
+  const addPackagingProp = (prop: PackagingPropKind) => {
+    const item = createPackagingProp(prop, scene.objects.length + 1);
+    commitScene((prev) => ({
+      ...prev,
+      objects: [...prev.objects, item],
+    }), `Add prop ${item.name}`);
+    setSelectedId(item.id);
+  };
+
+  const applyPackagingScenePreset = (preset: PackagingScenePresetKind) => {
+    const items = createPackagingScenePreset(preset, scene.objects.length + 1);
+    commitScene((prev) => ({
+      ...prev,
+      objects: [...prev.objects, ...items],
+    }), `Apply scene preset ${preset}`);
+    if (items[0]) setSelectedId(items[0].id);
+  };
+
+  const saveCurrentCameraView = () => {
+    const pose = viewportRef.current?.getCameraPose();
+    if (!pose) return;
+    const count = (scene.cameraViews?.length ?? 0) + 1;
+    const nextView: SavedCameraView = {
+      id: `cam-${Date.now()}`,
+      name: `View ${count}`,
+      pos: pose.pos,
+      target: pose.target,
+      fov: scene.cameraFov ?? 45,
+    };
+    setScene((prev) => ({
+      ...prev,
+      cameraViews: [...(prev.cameraViews ?? []), nextView],
+    }));
+    setIsDirty(true);
+  };
+
   const updateSelected = (updater: (obj: SceneObject) => SceneObject) => {
     if (!selectedId) return;
     commitScene((prev) => ({
@@ -666,7 +751,7 @@ export function App() {
   };
 
   return (
-    <div className="studio-shell">
+    <div className={`studio-shell ${cleanPreview ? 'is-clean-preview' : ''}`}>
       <input
         ref={fileInputRef}
         type="file"
@@ -681,120 +766,243 @@ export function App() {
         style={{ display: 'none' }}
         onChange={handleImportAsset}
       />
+      <input
+        ref={quickArtworkInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          const target = pendingQuickSlotRef.current;
+          if (!file || !target || isReadOnly) return;
+          const aspectRatio = await new Promise<number>((resolve) => {
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => {
+              const r = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
+              URL.revokeObjectURL(url);
+              resolve(Math.round(r * 1000) / 1000);
+            };
+            img.onerror = () => {
+              URL.revokeObjectURL(url);
+              resolve(1);
+            };
+            img.src = url;
+          });
+          const { assetRef } = await assetStoreRef.current.importFile(file, scene.assets);
+          setAssetVersion((v) => v + 1);
+          commitScene((prev) => ({
+            ...prev,
+            assets: prev.assets.some((a) => a.assetId === assetRef.assetId)
+              ? prev.assets
+              : [...prev.assets, assetRef],
+            objects: prev.objects.map((obj) => {
+              if (obj.id !== target.objectId) return obj;
+              const prevSlot = obj.artworks?.[target.slot];
+              return {
+                ...obj,
+                artworks: {
+                  ...obj.artworks,
+                  [target.slot]: {
+                    ...prevSlot,
+                    assetRef: assetRef.assetId,
+                    aspectRatio,
+                  },
+                },
+              };
+            }),
+          }));
+        }}
+      />
 
-      {!cleanPreview && (
-      <header className="studio-header">
-        <div className="header-left">
-          <div className="brand">
-            <Layers size={18} color="#2563eb" />
-            <span>Focus 3D</span>
-            <span className="badge">V2</span>
-          </div>
-          <nav className="mode-tabs" aria-label="Workspace Mode">
+      <div
+        className="studio-window"
+        data-stage={isPackaging ? (mode === 'export' ? 'render' : packagingStage) : mode}
+      >
+        {!cleanPreview && (
+          <aside className="studio-rail" aria-label="Primary Navigation">
             <button
               type="button"
-              className={`mode-tab ${mode === 'projects' ? 'is-active' : ''}`}
+              className="rail-brand"
               onClick={() => navigateMode('projects')}
+              title="Focus 3D Mockup Studio V2"
             >
-              <FolderOpen size={14} />
-              <span>Projects</span>
+              <Layers size={20} color="#ffffff" />
             </button>
-            <button
-              type="button"
-              className={`mode-tab ${mode === 'editor' ? 'is-active' : ''}`}
-              onClick={() => navigateMode('editor')}
-            >
-              <Box size={14} />
-              <span>3D Editor</span>
-            </button>
-            <button
-              type="button"
-              className={`mode-tab ${mode === 'plan2d' ? 'is-active' : ''}`}
-              onClick={() => navigateMode('plan2d')}
-            >
-              <Ruler size={14} />
-              <span>2D Plan</span>
-            </button>
-            <button
-              type="button"
-              className={`mode-tab ${mode === 'export' ? 'is-active' : ''}`}
-              onClick={() => navigateMode('export')}
-            >
-              <Download size={14} />
-              <span>Export</span>
-            </button>
-          </nav>
-        </div>
 
-        <div className="header-center">
-          <input
-            className="project-title-input"
-            disabled={isReadOnly}
-            value={scene.projectName}
-            onChange={(e) => {
-              const name = e.target.value;
-              commitScene((prev) => ({ ...prev, projectName: name }));
-            }}
-            aria-label="Project Name"
-          />
-          <div className="header-meta">
-            <span className="workspace-pill" style={{ marginRight: 6 }}>
-              {isPackaging ? 'Packaging (mm)' : 'Booth (m)'}
-            </span>
-            {Math.round(scene.floor.width * unitFactor * 100) / 100}
-            {unitLabel} × {Math.round(scene.floor.depth * unitFactor * 100) / 100}
-            {unitLabel} · {scene.objects.length} objects
-          </div>
-        </div>
+            <nav className="rail-nav" aria-label="Workspace Mode">
+              <button
+                type="button"
+                className={`rail-nav-btn ${mode === 'projects' ? 'is-active' : ''}`}
+                onClick={() => navigateMode('projects')}
+              >
+                <span className="rail-nav-icon">
+                  <FolderOpen size={18} />
+                </span>
+                <span className="rail-nav-label">Home</span>
+              </button>
+              <button
+                type="button"
+                className={`rail-nav-btn ${mode === 'editor' ? 'is-active' : ''}`}
+                onClick={() => navigateMode('editor')}
+              >
+                <span className="rail-nav-icon">
+                  <Box size={18} />
+                </span>
+                <span className="rail-nav-label">3D View</span>
+              </button>
+              <button
+                type="button"
+                className={`rail-nav-btn ${mode === 'plan2d' ? 'is-active' : ''}`}
+                onClick={() => navigateMode('plan2d')}
+              >
+                <span className="rail-nav-icon">
+                  <Ruler size={18} />
+                </span>
+                <span className="rail-nav-label">2D Plan</span>
+              </button>
+              <button
+                type="button"
+                className={`rail-nav-btn ${mode === 'export' ? 'is-active' : ''}`}
+                onClick={() => navigateMode('export')}
+              >
+                <span className="rail-nav-icon">
+                  <Download size={18} />
+                </span>
+                <span className="rail-nav-label">Export</span>
+              </button>
+            </nav>
 
-        <div className="header-actions">
-          <button
-            type="button"
-            className="header-btn"
-            disabled={isReadOnly || cloudBusy}
-            onClick={() => void handleSaveProject()}
-            title={cloudRevision === null ? 'Save locally' : 'Save to Google Drive'}
-          >
-            <Save size={14} />
-            <span>Save</span>
-          </button>
-          <button
-            type="button"
-            className="header-btn"
-            onClick={() => fileInputRef.current?.click()}
-            title="Import JSON (supports v6)"
-          >
-            <Upload size={14} />
-            <span>Import JSON</span>
-          </button>
-          <button
-            type="button"
-            className="header-btn"
-            onClick={handleExportJson}
-            title="Export V2 JSON"
-          >
-            <Download size={14} />
-            <span>Export JSON</span>
-          </button>
-          <button
-            type="button"
-            className="header-btn"
-            onClick={() => setShortcutOpen(true)}
-            title="Keyboard Shortcuts (?)"
-            aria-label="Keyboard Shortcuts"
-          >
-            <HelpCircle size={14} />
-          </button>
-          <div className={`save-pill ${isDirty ? 'is-dirty' : ''}`}>
-            {cloudRevision !== null ? 'Drive · v' + cloudRevision + (isDirty ? ' · ยังไม่ได้บันทึก' : '') : isDirty
-              ? localDraftSavedAt
-                ? `Local draft (${new Date(localDraftSavedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}) · Cloud unsaved`
-                : 'Unsaved local changes · Cloud offline'
-              : 'Local synced · Cloud offline'}
-          </div>
-        </div>
-      </header>
-      )}
+            <div className="rail-footer">
+              <button
+                type="button"
+                className="rail-util-btn"
+                onClick={() => setShortcutOpen(true)}
+                title="Keyboard Shortcuts (?)"
+                aria-label="Keyboard Shortcuts"
+              >
+                <HelpCircle size={17} />
+              </button>
+            </div>
+          </aside>
+        )}
+
+        <div className="studio-main">
+          {!cleanPreview && (
+          <header className="studio-header">
+            <div className="header-left">
+              <input
+                className="project-title-input"
+                disabled={isReadOnly}
+                value={scene.projectName}
+                onChange={(e) => {
+                  const name = e.target.value;
+                  commitScene((prev) => ({ ...prev, projectName: name }));
+                }}
+                aria-label="Project Name"
+              />
+              <div className="header-meta">
+                <span className="workspace-pill">
+                  {isPackaging ? 'Packaging (mm)' : 'Booth (m)'}
+                </span>
+                <span>
+                  {Math.round(scene.floor.width * unitFactor * 100) / 100}
+                  {unitLabel} × {Math.round(scene.floor.depth * unitFactor * 100) / 100}
+                  {unitLabel} · {scene.objects.length} objects
+                </span>
+              </div>
+            </div>
+
+            {isPackaging && (mode === 'editor' || mode === 'export') && (
+              <nav className="stage-switcher" aria-label="Packaging Workflow">
+                {(
+                  [
+                    { id: 'modeling', label: 'Modeling', icon: <Box size={13} /> },
+                    { id: 'texturing', label: 'Texturing', icon: <ImageIcon size={13} /> },
+                    { id: 'lighting', label: 'Lighting', icon: <Sun size={13} /> },
+                    { id: 'render', label: 'Render', icon: <Sparkles size={13} /> },
+                  ] as const
+                ).map((item) => {
+                  const active =
+                    item.id === 'render'
+                      ? mode === 'export'
+                      : mode === 'editor' && packagingStage === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`stage-pill ${active ? 'is-active' : ''}`}
+                      data-stage-btn={item.id}
+                      onClick={() => {
+                        if (item.id === 'render') {
+                          setPackagingStage('render');
+                          navigateMode('export');
+                        } else {
+                          setPackagingStage(item.id);
+                          if (mode !== 'editor') navigateMode('editor');
+                        }
+                      }}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
+
+            <div className="header-actions">
+              <div className={`save-pill ${isDirty ? 'is-dirty' : ''}`}>
+                {cloudRevision !== null ? 'Drive · v' + cloudRevision + (isDirty ? ' · ยังไม่ได้บันทึก' : '') : isDirty
+                  ? localDraftSavedAt
+                    ? `Draft ${new Date(localDraftSavedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`
+                    : 'Unsaved draft'
+                  : 'Synced'}
+              </div>
+              <button
+                type="button"
+                className="header-btn"
+                onClick={() => {
+                  setRevisions(storageRef.current.listRevisions(scene.projectId));
+                  setRevisionModalOpen(true);
+                }}
+                title="Revision History & Backup"
+              >
+                <History size={14} />
+                <span>History</span>
+              </button>
+              <button
+                type="button"
+                className="header-btn"
+                onClick={() => fileInputRef.current?.click()}
+                title="Import JSON (supports v6)"
+              >
+                <Upload size={14} />
+                <span>Import</span>
+              </button>
+              <button
+                type="button"
+                className="header-btn"
+                onClick={handleExportJson}
+                title="Export V2 JSON"
+              >
+                <Download size={14} />
+                <span>JSON</span>
+              </button>
+              <button
+                type="button"
+                className="header-btn is-primary"
+                disabled={isReadOnly || cloudBusy}
+                onClick={() => void handleSaveProject()}
+                title={cloudRevision === null ? 'Save locally' : 'Save to Google Drive'}
+              >
+                <Save size={14} />
+                <span>Save</span>
+              </button>
+            </div>
+          </header>
+          )}
 
       {isReadOnly && (
         <div className="warning-banner" role="status">
@@ -890,7 +1098,8 @@ export function App() {
             style={{
               gridTemplateColumns: cleanPreview
                 ? '0px 1fr 0px'
-                : `${leftOpen ? '240px' : '0px'} 1fr ${rightOpen ? '272px' : '0px'}`,
+                : `${leftOpen ? '252px' : '0px'} 1fr ${rightOpen ? '292px' : '0px'}`,
+              gap: cleanPreview ? '0px' : undefined,
             }}
           >
             <aside className={`panel panel-left ${leftOpen ? '' : 'is-collapsed'}`}>
@@ -1009,6 +1218,155 @@ export function App() {
                     <span>Counter</span>
                   </button>
                 </div>
+              )}
+              {isPackaging && (
+                <>
+                  <div className="panel-title" style={{ marginTop: 14 }}>
+                    Props &amp; Scene Presets
+                  </div>
+                  <div className="tool-grid" style={{ marginBottom: 8 }}>
+                    <button
+                      type="button"
+                      className="tool-btn"
+                      disabled={isReadOnly}
+                      onClick={() => addPackagingProp('pedestal')}
+                    >
+                      <Cylinder size={15} />
+                      <span>Pedestal</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tool-btn"
+                      disabled={isReadOnly}
+                      onClick={() => addPackagingProp('bubble')}
+                    >
+                      <Sparkles size={15} />
+                      <span>Bubble</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tool-btn"
+                      disabled={isReadOnly}
+                      onClick={() => addPackagingProp('ribbon')}
+                    >
+                      <RotateCw size={15} />
+                      <span>Ribbon</span>
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      disabled={isReadOnly}
+                      onClick={() => applyPackagingScenePreset('floating-product')}
+                    >
+                      + Floating
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      disabled={isReadOnly}
+                      onClick={() => applyPackagingScenePreset('clean-skincare')}
+                    >
+                      + Skincare
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      disabled={isReadOnly}
+                      onClick={() => applyPackagingScenePreset('ribbon-spotlight')}
+                    >
+                      + Ribbon
+                    </button>
+                  </div>
+
+                  <div className="panel-title" style={{ marginTop: 14 }}>
+                    Camera &amp; Frame
+                  </div>
+                  <div className="floor-inputs" style={{ marginBottom: 6 }}>
+                    <label className="axis-field">
+                      <span>FOV ({scene.cameraFov ?? 45}°)</span>
+                      <input
+                        type="range"
+                        min={25}
+                        max={75}
+                        step={1}
+                        value={scene.cameraFov ?? 45}
+                        onChange={(e) => {
+                          const nextFov = Number(e.target.value);
+                          setScene((prev) => ({ ...prev, cameraFov: nextFov }));
+                        }}
+                      />
+                    </label>
+                    <label className="axis-field">
+                      <span>FRAME</span>
+                      <select
+                        className="sort-select"
+                        style={{ padding: '4px 6px', fontSize: 11 }}
+                        value={scene.aspectRatio ?? 'free'}
+                        onChange={(e) =>
+                          setScene((prev) => ({
+                            ...prev,
+                            aspectRatio: e.target.value as AspectRatioPreset,
+                          }))
+                        }
+                      >
+                        <option value="free">Free</option>
+                        <option value="1:1">1:1</option>
+                        <option value="4:5">4:5</option>
+                        <option value="16:9">16:9</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      onClick={saveCurrentCameraView}
+                    >
+                      + Save View
+                    </button>
+                    {(scene.cameraViews ?? []).map((view) => (
+                      <span
+                        key={view.id}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                      >
+                        <button
+                          type="button"
+                          className="mini-action-btn"
+                          onClick={() => {
+                            if (view.fov) {
+                              setScene((prev) => ({ ...prev, cameraFov: view.fov }));
+                            }
+                            viewportRef.current?.setCameraPose({
+                              pos: view.pos,
+                              target: view.target,
+                            });
+                          }}
+                        >
+                          {view.name}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-danger-btn"
+                          style={{ padding: '2px 4px' }}
+                          title="Delete view"
+                          onClick={() => {
+                            setScene((prev) => ({
+                              ...prev,
+                              cameraViews: (prev.cameraViews ?? []).filter(
+                                (v) => v.id !== view.id,
+                              ),
+                            }));
+                            setIsDirty(true);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
 
@@ -1275,6 +1633,37 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    className={`gizmo-btn ${floorVisible ? 'is-active' : ''}`}
+                    onClick={() => setFloorVisible((f) => !f)}
+                    title="Toggle Floor Outline"
+                  >
+                    <Square size={14} />
+                  </button>
+                  {isPackaging && (
+                    <button
+                      type="button"
+                      className={`gizmo-btn ${artworkGuideVisible ? 'is-active' : ''}`}
+                      onClick={() => setArtworkGuideVisible((a) => !a)}
+                      title="Toggle Artwork Surface Guide (White Grid)"
+                    >
+                      <ImageIcon size={14} />
+                      <span>AW Guide</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`gizmo-btn ${lightingPanelOpen ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setLightingPanelOpen((o) => !o);
+                      setRightOpen(true);
+                    }}
+                    title="Lighting Studio"
+                  >
+                    <Sun size={14} />
+                    <span>Lights</span>
+                  </button>
+                  <button
+                    type="button"
                     className="gizmo-btn"
                     onClick={() => setCleanPreview(true)}
                     title="Clean Preview (Hide UI & Grid)"
@@ -1368,8 +1757,9 @@ export function App() {
                   </div>
                 )}
 
-                <Viewport3D
-                  ref={viewportRef}
+                <Suspense fallback={<div className="home-empty">กำลังโหลดสตูดิโอ 3D...</div>}>
+                  <Viewport3D
+                    ref={viewportRef}
                   workspace={scene.workspace}
                   floor={scene.floor}
                   objects={scene.objects}
@@ -1377,11 +1767,29 @@ export function App() {
                   gizmoMode={isReadOnly ? 'select' : gizmoMode}
                   snapEnabled={snapEnabled}
                   gridVisible={gridVisible}
+                  floorVisible={floorVisible}
+                  artworkGuideVisible={isPackaging && artworkGuideVisible}
+                  guideOpacity={guideOpacity}
+                  forceGuideOverArtwork={forceGuideOverArtwork}
                   cleanPreview={cleanPreview}
+                  cameraFov={scene.cameraFov ?? 45}
+                  lighting={scene.lighting}
                   focusRequest={focusRequest}
                   assetStore={assetStoreRef.current}
                   assetVersion={assetVersion}
-                  onSelect={setSelectedId}
+                  onSelect={(id, additive) => {
+                    if (!id) setActiveArtworkSlot(null);
+                    setSelectedId(id, additive);
+                  }}
+                  onArtworkSlotClick={(objectId, slot) => {
+                    setActiveArtworkSlot({ objectId, slot });
+                    setRightOpen(true);
+                    const targetObj = scene.objects.find((o) => o.id === objectId);
+                    if (!isReadOnly && targetObj && !targetObj.locked) {
+                      pendingQuickSlotRef.current = { objectId, slot };
+                      quickArtworkInputRef.current?.click();
+                    }
+                  }}
                   onFocusObject={(id) => triggerFocus(id)}
                   onTransformStart={() => {
                     preDragSceneRef.current = currentScene.current;
@@ -1412,9 +1820,20 @@ export function App() {
                   }}
                   onAssetError={(msg) => setBannerError(msg)}
                 />
+                {!cleanPreview && scene.aspectRatio && scene.aspectRatio !== 'free' && (
+                  <div
+                    className="aspect-frame-overlay"
+                    data-ratio={scene.aspectRatio}
+                    aria-hidden="true"
+                  >
+                    <span className="aspect-frame-label">{scene.aspectRatio}</span>
+                  </div>
+                )}
+                </Suspense>
               </>
             ) : (
-              <Plan2DView
+              <Suspense fallback={<div className="home-empty">กำลังโหลดแปลน 2D...</div>}>
+                <Plan2DView
                 floor={scene.floor}
                 objects={scene.objects}
                 selectedId={selectedId}
@@ -1429,10 +1848,30 @@ export function App() {
                   }));
                 }}
               />
+              </Suspense>
             )}
           </main>
 
           <aside className={`panel panel-right ${rightOpen ? '' : 'is-collapsed'}`}>
+            {(lightingPanelOpen || (isPackaging && packagingStage === 'lighting')) && (
+              <LightingStudioPanel
+                lighting={scene.lighting}
+                disabled={isReadOnly}
+                onChange={(next) => {
+                  setScene((prev) => ({ ...prev, lighting: next }));
+                  setIsDirty(true);
+                }}
+                onReset={() => {
+                  commitScene(
+                    (prev) => ({
+                      ...prev,
+                      lighting: { ...LIGHTING_PRESETS['soft-product'].spec },
+                    }),
+                    'Reset Lighting Studio',
+                  );
+                }}
+              />
+            )}
             {selectedObject ? (
               <div className="panel-section">
                 <div className="panel-header-row">
@@ -1591,9 +2030,19 @@ export function App() {
                     </label>
 
                     <ArtworkInspector
+                      object={selectedObject}
                       artworks={selectedObject.artworks}
                       assetStore={assetStoreRef.current}
                       disabled={Boolean(selectedObject.locked) || isReadOnly}
+                      activeSlot={
+                        activeArtworkSlot?.objectId === selectedObject.id
+                          ? activeArtworkSlot.slot
+                          : null
+                      }
+                      guideOpacity={guideOpacity}
+                      forceGuideOverArtwork={forceGuideOverArtwork}
+                      onGuideOpacityChange={setGuideOpacity}
+                      onToggleForceGuide={() => setForceGuideOverArtwork((v) => !v)}
                       onAssignSlot={async (slot, file, aspectRatio) => {
                         const { assetRef } = await assetStoreRef.current.importFile(
                           file,
@@ -1629,9 +2078,41 @@ export function App() {
                             ...obj.artworks,
                             [slot]: obj.artworks?.[slot]
                               ? { ...obj.artworks[slot]!, ...patch }
-                              : undefined,
+                              : { assetRef: '', ...patch },
                           },
                         }));
+                      }}
+                      onPreviewSlot={(slot, patch) => {
+                        if (isReadOnly || selectedObject.locked) return;
+                        setScene((prev) => ({
+                          ...prev,
+                          objects: prev.objects.map((obj) =>
+                            obj.id === selectedObject.id
+                              ? {
+                                  ...obj,
+                                  artworks: {
+                                    ...obj.artworks,
+                                    [slot]: obj.artworks?.[slot]
+                                      ? { ...obj.artworks[slot]!, ...patch }
+                                      : { assetRef: '', ...patch },
+                                  },
+                                }
+                              : obj,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      onSlotDragStart={() => {
+                        preSlotDragSceneRef.current = currentScene.current;
+                      }}
+                      onSlotDragEnd={(label) => {
+                        const before = preSlotDragSceneRef.current;
+                        preSlotDragSceneRef.current = null;
+                        if (before && before !== currentScene.current) {
+                          setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), { scene: before, label }]);
+                          setFuture([]);
+                          setIsDirty(true);
+                        }
                       }}
                       onRemoveSlot={(slot) => {
                         updateSelected((obj) => {
@@ -1800,10 +2281,46 @@ export function App() {
         />
         </div>
       ) : (
-        <ExportPanel scene={scene} assetStore={assetStoreRef.current} />
+        <Suspense fallback={<div className="home-empty">กำลังโหลด Render Studio...</div>}>
+          <ExportPanel
+            scene={scene}
+            assetStore={assetStoreRef.current}
+            currentCameraPose={exportCameraPose}
+          />
+        </Suspense>
       )}
+        </div>
+      </div>
 
       <ShortcutModal open={shortcutOpen} onClose={() => setShortcutOpen(false)} />
+      <RevisionModal
+        open={revisionModalOpen}
+        projectName={scene.projectName}
+        revisions={revisions}
+        isReadOnly={isReadOnly}
+        onClose={() => setRevisionModalOpen(false)}
+        onDownloadJson={(snap) => {
+          const json = serializeSceneJson(snap.scene);
+          const blob = new Blob([json], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${(snap.projectName || 'focus3d').replace(/[^\w\s-]/g, '').trim()}-v${snap.revision}.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }}
+        onRestore={(snap) => {
+          if (isReadOnly) return;
+          void storageRef.current
+            .restoreRevisionAsNew(scene.projectId, snap.revisionId)
+            .then((restored) => {
+              commitScene(() => restored, `Restore v${snap.revision}`);
+              setIsDirty(false);
+              setRevisions(storageRef.current.listRevisions(scene.projectId));
+              setRevisionModalOpen(false);
+            });
+        }}
+      />
       <UnsavedModal
         open={unsavedModalOpen}
         projectName={scene.projectName}
