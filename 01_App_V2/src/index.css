@@ -2359,3 +2359,13 @@ select:focus-visible {
   background: #eef0f6;
   margin: 4px 6px;
 }
+
+/* Marquee / Box Selection Overlay */
+.marquee-box {
+  position: absolute;
+  pointer-events: none;
+  z-index: 15;
+  border: 1.5px dashed #6353f1;
+  background: rgba(99, 83, 241, 0.12);
+  border-radius: 6px;
+}

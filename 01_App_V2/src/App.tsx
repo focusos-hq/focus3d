@@ -187,6 +187,7 @@ export function App() {
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
+  const [boxSelectMode, setBoxSelectMode] = useState(false);
   const [snapEnabled, setSnapEnabled] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{
     targetId: string | 'all';
@@ -540,10 +541,23 @@ export function App() {
         return;
       }
       if (!isMod && !e.altKey) {
-        if (code === 'KeyV' || key === 'v') setGizmoMode('select');
-        if (code === 'KeyW' || key === 'w') setGizmoMode('translate');
-        if (code === 'KeyE' || key === 'e') setGizmoMode('rotate');
-        if (code === 'KeyR' || key === 'r') setGizmoMode('scale');
+        if (code === 'KeyV' || key === 'v') {
+          setBoxSelectMode(false);
+          setGizmoMode('select');
+        }
+        if (code === 'KeyB' || key === 'b') setBoxSelectMode((b) => !b);
+        if (code === 'KeyW' || key === 'w') {
+          setBoxSelectMode(false);
+          setGizmoMode('translate');
+        }
+        if (code === 'KeyE' || key === 'e') {
+          setBoxSelectMode(false);
+          setGizmoMode('rotate');
+        }
+        if (code === 'KeyR' || key === 'r') {
+          setBoxSelectMode(false);
+          setGizmoMode('scale');
+        }
         if (code === 'KeyF' || key === 'f') triggerFocus(selectedId ?? 'all');
         if (code === 'BracketLeft' || key === '[') setLeftOpen((o) => !o);
         if (code === 'BracketRight' || key === ']') setRightOpen((o) => !o);
@@ -1568,8 +1582,11 @@ export function App() {
                 <div className="gizmo-toolbar" role="toolbar" aria-label="Transform and View Tools">
                   <button
                     type="button"
-                    className={`gizmo-btn ${gizmoMode === 'select' ? 'is-active' : ''}`}
-                    onClick={() => setGizmoMode('select')}
+                    className={`gizmo-btn ${gizmoMode === 'select' && !boxSelectMode ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setBoxSelectMode(false);
+                      setGizmoMode('select');
+                    }}
                     title="Select (V)"
                   >
                     <MousePointer size={14} />
@@ -1577,8 +1594,20 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    className={`gizmo-btn ${boxSelectMode ? 'is-active' : ''}`}
+                    onClick={() => setBoxSelectMode((b) => !b)}
+                    title="Box / Marquee Select (B) or Shift+Drag"
+                  >
+                    <Square size={14} />
+                    <span>Box Select</span>
+                  </button>
+                  <button
+                    type="button"
                     className={`gizmo-btn ${gizmoMode === 'translate' ? 'is-active' : ''}`}
-                    onClick={() => setGizmoMode('translate')}
+                    onClick={() => {
+                      setBoxSelectMode(false);
+                      setGizmoMode('translate');
+                    }}
                     title="Move (W)"
                   >
                     <Move size={14} />
@@ -1587,7 +1616,10 @@ export function App() {
                   <button
                     type="button"
                     className={`gizmo-btn ${gizmoMode === 'rotate' ? 'is-active' : ''}`}
-                    onClick={() => setGizmoMode('rotate')}
+                    onClick={() => {
+                      setBoxSelectMode(false);
+                      setGizmoMode('rotate');
+                    }}
                     title="Rotate (E)"
                   >
                     <RotateCw size={14} />
@@ -1596,7 +1628,10 @@ export function App() {
                   <button
                     type="button"
                     className={`gizmo-btn ${gizmoMode === 'scale' ? 'is-active' : ''}`}
-                    onClick={() => setGizmoMode('scale')}
+                    onClick={() => {
+                      setBoxSelectMode(false);
+                      setGizmoMode('scale');
+                    }}
                     title="Scale (R)"
                   >
                     <Maximize2 size={14} />
@@ -1829,7 +1864,9 @@ export function App() {
                   floor={scene.floor}
                   objects={scene.objects}
                   selectedId={selectedId}
+                  selectedIds={selectedIds}
                   gizmoMode={isReadOnly ? 'select' : gizmoMode}
+                  boxSelectMode={boxSelectMode}
                   snapEnabled={snapEnabled}
                   gridVisible={gridVisible}
                   floorVisible={floorVisible}
@@ -1845,6 +1882,12 @@ export function App() {
                   onSelect={(id, additive) => {
                     if (!id) setActiveArtworkSlot(null);
                     setSelectedId(id, additive);
+                  }}
+                  onSelectMany={(ids, additive) => {
+                    setSelectedIds((prev) =>
+                      additive ? Array.from(new Set([...prev, ...ids])) : ids,
+                    );
+                    setBoxSelectMode(false);
                   }}
                   onArtworkSlotClick={(objectId, slot) => {
                     setActiveArtworkSlot({ objectId, slot });
@@ -2495,7 +2538,26 @@ export function App() {
             style={{ left: contextMenu.x, top: contextMenu.y }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <div className="context-menu-header">{ctxObj.name}</div>
+            <div className="context-menu-header">
+              {selectedIds.length > 1 ? `${ctxObj.name} (+${selectedIds.length - 1})` : ctxObj.name}
+            </div>
+            {selectedIds.length >= 2 && (
+              <button
+                type="button"
+                className="context-menu-item"
+                disabled={isReadOnly}
+                onClick={() => {
+                  commitScene(
+                    (prev) => groupSelectedObjects(prev, selectedIds),
+                    'Group objects',
+                  );
+                  setContextMenu(null);
+                }}
+              >
+                <Group size={14} />
+                <span>Group Selected ({selectedIds.length})</span>
+              </button>
+            )}
             <button
               type="button"
               className="context-menu-item"
