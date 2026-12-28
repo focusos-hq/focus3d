@@ -313,6 +313,11 @@ export function App() {
 
   useEffect(() => {
     const store = assetStoreRef.current;
+    void store.hydrateFromLocalDb().then((restoredCount) => {
+      if (restoredCount > 0) {
+        setAssetVersion((v) => v + 1);
+      }
+    });
     void loadActiveDraft().then((draft) => {
       if (draft && draft.isDirty) {
         setPendingRecovery(draft);
@@ -758,13 +763,13 @@ export function App() {
   const handleSaveProject = async () => {
     if (cloudRevision !== null) return cloudAction(() => saveCloud(false));
     try {
-      const { revision } = await storageRef.current.saveProject(scene, scene.revision);
+      const { revision, warning } = await storageRef.current.saveProject(scene, scene.revision);
       setScene((prev) => ({ ...prev, revision }));
       setIsDirty(false);
       setLocalDraftSavedAt(null);
       setPendingRecovery(null);
       await clearActiveDraft();
-      setBannerError(null);
+      setBannerError(warning ?? null);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'บันทึกโปรเจกต์ไม่สำเร็จ');
     }
@@ -782,7 +787,11 @@ export function App() {
     a.download = `${safeName}.v2.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setIsDirty(false);
+    if (scene.assets.length > 0) {
+      setBannerError(
+        'ส่งออกไฟล์ JSON แล้ว (หมายเหตุ: JSON ไม่ได้ฝังไฟล์รูปภาพ/GLB กรุณากด Save เพื่อบันทึกงานในเครื่องด้วย)',
+      );
+    }
   };
 
   return (
