@@ -499,8 +499,9 @@ export function App() {
 
       const isMod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
+      const code = e.code;
 
-      if (isMod && key === 'z') {
+      if (isMod && (code === 'KeyZ' || key === 'z')) {
         e.preventDefault();
         if (e.shiftKey) {
           redo();
@@ -509,18 +510,18 @@ export function App() {
         }
         return;
       }
-      if (isMod && key === 'y') {
+      if (isMod && (code === 'KeyY' || key === 'y')) {
         e.preventDefault();
         redo();
         return;
       }
-      if (isMod && key === 'd') {
+      if (isMod && (code === 'KeyD' || key === 'd')) {
         e.preventDefault();
         handleDuplicateSelected();
         return;
       }
 
-      if (key === 'escape') {
+      if (code === 'Escape' || key === 'escape') {
         if (shortcutOpen) setShortcutOpen(false);
         else if (unsavedModalOpen) setUnsavedModalOpen(false);
         else if (cleanPreview) setCleanPreview(false);
@@ -528,19 +529,25 @@ export function App() {
         else setGizmoMode('select');
         return;
       }
-      if (e.key === '?') {
+      if (e.key === '?' || (e.shiftKey && code === 'Slash')) {
         e.preventDefault();
         setShortcutOpen((o) => !o);
         return;
       }
-      if (key === 'v') setGizmoMode('select');
-      if (key === 'w') setGizmoMode('translate');
-      if (key === 'e') setGizmoMode('rotate');
-      if (key === 'r') setGizmoMode('scale');
-      if (key === 'f') triggerFocus(selectedId ?? 'all');
-      if (key === '[') setLeftOpen((o) => !o);
-      if (key === ']') setRightOpen((o) => !o);
-      if ((key === 'delete' || key === 'backspace') && !isReadOnly && selectedIds.length > 0) {
+      if (!isMod && !e.altKey) {
+        if (code === 'KeyV' || key === 'v') setGizmoMode('select');
+        if (code === 'KeyW' || key === 'w') setGizmoMode('translate');
+        if (code === 'KeyE' || key === 'e') setGizmoMode('rotate');
+        if (code === 'KeyR' || key === 'r') setGizmoMode('scale');
+        if (code === 'KeyF' || key === 'f') triggerFocus(selectedId ?? 'all');
+        if (code === 'BracketLeft' || key === '[') setLeftOpen((o) => !o);
+        if (code === 'BracketRight' || key === ']') setRightOpen((o) => !o);
+      }
+      if (
+        (code === 'Delete' || code === 'Backspace' || key === 'delete' || key === 'backspace') &&
+        !isReadOnly &&
+        selectedIds.length > 0
+      ) {
         e.preventDefault();
         deleteSelected();
       }
